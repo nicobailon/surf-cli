@@ -539,6 +539,39 @@ describe("accessibility tree", () => {
     ).toEqual({ error: "not a valid selector" });
   });
 
+  it("uses the plural hit stack through shadow roots so slotted text does not make the target self-covered (#463)", () => {
+    const target = element("p");
+    target.append(text("+370"));
+    Object.assign(target, {
+      checkVisibility: () => true,
+      scrollIntoView: vi.fn(),
+      getBoundingClientRect: () => ({
+        top: 100,
+        left: 100,
+        width: 40,
+        height: 20,
+        bottom: 120,
+        right: 140,
+      }),
+    });
+    const host = element("div", { class: "c-spl-phone-field-selected-value" });
+    Object.assign(host, { className: "c-spl-phone-field-selected-value" });
+    // Spec ambiguity in ShadowRoot.elementFromPoint (csswg-drafts#556): a hit
+    // that lands on slotted text resolves to the shadow host itself, while the
+    // plural elementsFromPoint stack skips text nodes and lists the inner target.
+    const shadowRoot = {
+      childNodes: [],
+      elementFromPoint: () => host,
+      elementsFromPoint: () => [target, host],
+    };
+    Object.assign(host, { shadowRoot });
+    (document as any).elementFromPoint = () => host;
+    (window as any).__piRefs = { e42: target };
+
+    const result = sendMessage({ type: "CLICK_POINT", ref: "e42" });
+    expect(result).toEqual({ x: 120, y: 110, inPage: false });
+  });
+
   it("returns unknown_token when the document holding the before snapshot is gone", () => {
     expect(sendMessage({ type: "END_PAGE_CHANGES", token: "never-begun", capMs: 2000 })).toEqual({
       error: "unknown_token",
