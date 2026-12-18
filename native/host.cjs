@@ -677,11 +677,11 @@ function scopedToolError(tool, sites) {
  * Throws site_not_allowed when a site-scoped client asks for a command, or a batch or workflow
  * step, that it may not run. The tab and URLs each message touches are checked as it is sent.
  */
-function refuseScopedTool(request, tool = request.tool, args = request.args) {
+function refuseScopedTool(request, tool = request.tool, args = request.args, { step = false } = {}) {
   const sites = clientSites(request);
   if (!sites) return;
   // A batch or workflow step's paths are the host's own files: only a command's transferred files are allowed.
-  if (tool !== request.tool) refuseScopedPaths(request, args, []);
+  if (step) refuseScopedPaths(request, args, []);
   if (SCOPED_CLIENT_TOOLS.has(tool)) return;
   const { scope, targetUse } = classifyTool(tool, args || {});
   if (targetUse === "default-tab" && scope !== "provider" && !SCOPED_CLIENT_REFUSED.has(tool)) return;
@@ -689,7 +689,7 @@ function refuseScopedTool(request, tool = request.tool, args = request.args) {
 }
 
 // Arguments that name a file on the host, unless the client sent the file (surf remote paths).
-const PATH_FIELDS = ["files", "file", "edit-image", "generate-image", "savePath", "output", "autoScreenshotOutput"];
+const PATH_FIELDS = ["files", "file", "edit-image", "generate-image", "savePath", "output", "autoScreenshotOutput", "network-path"];
 
 /** Throws site_not_allowed when a site-scoped client names a file on the host (a remote: path, or a step's path). */
 function refuseScopedPaths(request, args = {}, descriptors = []) {
@@ -1668,7 +1668,7 @@ async function handleNamedTabCommand(tool, args, request) {
 }
 
 async function executeMappedHostTool(request, tool, args, tabId) {
-  refuseScopedTool(request, tool, args);
+  refuseScopedTool(request, tool, args, { step: true });
   if (tool === "network.wait" || tool === "network.replay" || tool === "collect") {
     return { output: await runHarvestTool(tool, args || {}, { tabId }, request) };
   }
@@ -3132,7 +3132,7 @@ function executeBatch(actions, tabId, socket, originalId, requestContext = reque
     const toolName = mapBatchActionToTool(action);
     const toolArgs = mapBatchActionToArgs(action);
     try {
-      refuseScopedTool(requestContext, toolName, toolArgs);
+      refuseScopedTool(requestContext, toolName, toolArgs, { step: true });
     } catch (error) {
       sendToolResponse(socket, originalId, null, error);
       return;

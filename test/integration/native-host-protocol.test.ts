@@ -1259,9 +1259,27 @@ describe("native host protocol integration", () => {
       expect(shot.stderr).toContain(
         "/tmp/shot.png isn't allowed for a client limited to sites (example.test)",
       );
+      const nested = await runCli(
+        ["batch", "--actions", JSON.stringify([{ type: "batch", file: "/etc/hosts" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(nested.stderr).toContain(
+        "/etc/hosts isn't allowed for a client limited to sites (example.test)",
+      );
+      const networkPath = await runCli(
+        ["network", "--network-path", "/tmp/surf-np"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(networkPath.stderr).toContain(
+        "/tmp/surf-np isn't allowed for a client limited to sites (example.test)",
+      );
       await remote.host.expectNoMessage(
         (message) =>
-          ["STREAM_CONSOLE", "UPLOAD_FILE", "EXECUTE_SCREENSHOT"].includes(String(message.type)),
+          ["STREAM_CONSOLE", "UPLOAD_FILE", "EXECUTE_SCREENSHOT", "READ_NETWORK_REQUESTS"].includes(
+            String(message.type),
+          ),
         "stream, upload or screenshot",
       );
     });
