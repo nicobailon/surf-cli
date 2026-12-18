@@ -108,7 +108,7 @@ function findNode() {
   try {
     const which = platform === "win32" ? "where" : "which";
     const result = execSync(`${which} node`, { encoding: "utf8" }).trim();
-    if (result) return result.split("\n")[0];
+    if (result) return result.split(/\r?\n/)[0];
   } catch {}
   return null;
 }

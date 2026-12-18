@@ -118,6 +118,39 @@ describe("configureAgent: Claude Code (~/.claude.json)", () => {
     expect(JSON.parse(fs.readFileSync(real, "utf8")).mcpServers.surf.command).toBe(server.command);
     expect(fs.statSync(real).mode & 0o777).toBe(0o600);
   });
+
+  it("writes at a symlink's target when the target doesn't exist yet, keeping the link", () => {
+    const home = tempHome();
+    fs.symlinkSync(path.join(home, "dotfiles/claude.json"), path.join(home, ".claude.json"));
+    expect(configureAgent("claude", { home, server }).status).toBe("added");
+    expect(fs.lstatSync(path.join(home, ".claude.json")).isSymbolicLink()).toBe(true);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(home, "dotfiles/claude.json"), "utf8")).mcpServers.surf
+        .command,
+    ).toBe(server.command);
+  });
+
+  it("keeps a mode the umask would mask", () => {
+    const home = tempHome();
+    const file = write(home, ".claude.json", "{}\n");
+    fs.chmodSync(file, 0o664);
+    configureAgent("claude", { home, server });
+    expect(fs.statSync(file).mode & 0o777).toBe(0o664);
+  });
+
+  it("keeps a one-line file on one line and CRLF line ends", () => {
+    const home = tempHome();
+    const oneLine = write(home, ".claude.json", '{"a":1}');
+    configureAgent("claude", { home, server });
+    expect(fs.readFileSync(oneLine, "utf8")).toBe(
+      `{"a":1,"mcpServers":{"surf":{"type":"stdio","command":${JSON.stringify(server.command)},"args":${JSON.stringify(server.args)}}}}`,
+    );
+    const crlf = write(home, ".cursor/mcp.json", '{\r\n  "a": 1\r\n}\r\n');
+    configureAgent("cursor", { home, server });
+    const text = fs.readFileSync(crlf, "utf8");
+    expect(text.split("\r\n").length).toBeGreaterThan(5);
+    expect(text.replace(/\r\n/g, "")).not.toContain("\n");
+  });
 });
 
 describe("configureAgent: Cursor (~/.cursor/mcp.json)", () => {

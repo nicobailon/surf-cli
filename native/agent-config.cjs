@@ -55,6 +55,7 @@ function takeAgentArgs(args) {
 // ---- JSON (Claude Code, Cursor) ----
 
 function jsonIndent(text) {
+  if (text.trim() && !text.trim().includes("\n")) return 0;
   const match = /\n([ \t]+)\S/.exec(text);
   return match ? match[1] : 2;
 }
@@ -70,8 +71,9 @@ function updateJson(text, entry) {
   const next = { ...(current && typeof current === "object" ? current : {}), ...entry };
   if (current && JSON.stringify(current) === JSON.stringify(next)) return null;
   config.mcpServers = { ...servers, [SERVER_NAME]: next };
-  const trailing = text === "" || text.endsWith("\n") ? "\n" : "";
-  return JSON.stringify(config, null, jsonIndent(text)) + trailing;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const trailing = text === "" || text.endsWith("\n") ? eol : "";
+  return JSON.stringify(config, null, jsonIndent(text)).replace(/\n/g, eol) + trailing;
 }
 
 // ---- TOML (Codex) ----
@@ -177,6 +179,7 @@ function displayPath(file, home) {
 function writeAtomic(file, text, mode) {
   const temp = `${file}.surf-tmp-${process.pid}`;
   fs.writeFileSync(temp, text, { mode });
+  fs.chmodSync(temp, mode);
   fs.renameSync(temp, file);
 }
 
@@ -184,12 +187,14 @@ function configureAgent(name, { home = os.homedir(), server = serverCommand() } 
   const agent = AGENTS[name];
   if (!agent) throw new Error(`Unknown agent "${name}"`);
   const shown = path.join(home, agent.file);
-  let file = shown;
+  // A symlinked config (dotfiles) is written at its target, even when the target doesn't exist yet.
+  const link = fs.lstatSync(shown, { throwIfNoEntry: false });
+  let file = link?.isSymbolicLink() ? path.resolve(path.dirname(shown), fs.readlinkSync(shown)) : shown;
   let text = "";
   let mode = 0o600;
-  const exists = fs.existsSync(shown);
+  const exists = fs.existsSync(file);
   if (exists) {
-    file = fs.realpathSync(shown);
+    file = fs.realpathSync(file);
     text = fs.readFileSync(file, "utf8");
     mode = fs.statSync(file).mode & 0o777;
   }
