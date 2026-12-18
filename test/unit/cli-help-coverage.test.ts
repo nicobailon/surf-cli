@@ -44,6 +44,7 @@ describe("CLI help for commands outside the main tool list", () => {
     [["semantic", "auth", "--help"], "surf semantic auth set"],
     [["remote", "--help"], "remote authorize <label>"],
     [["remote", "authorize", "--help"], "--output"],
+    [["remote", "authorize", "--help"], "--sites"],
     [["oracle", "ask", "--help"], "Usage: surf oracle <ask|status|result|follow|list>"],
     [["oracle", "result", "--help"], "--effort <effort>"],
     [["config", "--help"], "Usage: surf config"],
@@ -323,5 +324,66 @@ describe("surf config exclude", () => {
     expect(broken.code).toBe(1);
     expect(broken.stderr).toMatch(/isn't valid JSON/);
     expect(fs.readFileSync(path.join(dir, "surf.json"), "utf8")).toBe("{ nope");
+  });
+});
+
+describe("surf remote authorize --sites", () => {
+  const remote = (stateDir: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [cli, "remote", ...args], {
+      env: { ...env, SURF_REMOTE_STATE_DIR: stateDir },
+      encoding: "utf8",
+    });
+    return {
+      code: result.status,
+      stdout: result.stdout as string,
+      stderr: result.stderr as string,
+    };
+  };
+
+  it("writes the sites into the credential and lists them; without --sites, all sites", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surf-scoped-"));
+    const stateDir = path.join(dir, "state");
+    const agent = remote(
+      stateDir,
+      "authorize",
+      "agent",
+      "--sites",
+      "github.com,Example.com",
+      "--output",
+      path.join(dir, "agent.json"),
+    );
+    expect(agent.code).toBe(0);
+    expect(agent.stdout).toContain("Sites: github.com, example.com\n");
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "agent.json"), "utf8")).sites).toEqual([
+      "github.com",
+      "example.com",
+    ]);
+    const laptop = remote(
+      stateDir,
+      "authorize",
+      "laptop",
+      "--output",
+      path.join(dir, "laptop.json"),
+    );
+    expect(laptop.stdout).toContain("Sites: all (no --sites)\n");
+    const list = remote(stateDir, "list").stdout.trim().split("\n");
+    expect(list[0]).toMatch(/^agent\t[a-f0-9]{32}\t\S+\tgithub\.com,example\.com$/);
+    expect(list[1]).toMatch(/^laptop\t[a-f0-9]{32}\t\S+\tall sites$/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("refuses --sites without a host", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surf-scoped-"));
+    const result = remote(
+      dir,
+      "authorize",
+      "agent",
+      "--sites",
+      "--output",
+      path.join(dir, "a.json"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Usage: surf remote authorize <label> [--sites <host,host>]");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

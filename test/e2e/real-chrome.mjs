@@ -1913,6 +1913,91 @@ setInterval(() => {}, 60_000);
     );
   }
 
+  // Site-scoped remote credentials, last because the host restarts with a TCP listener. The
+  // listener's address is pinned to 127.0.0.1 (a preload, as the protocol tests do), since
+  // SURF_LISTEN takes only Tailnet addresses. localhost stands in for the client's site; 127.0.0.1,
+  // the same server under another name, is outside it. The host and these commands share the
+  // test HOME, so the credentials live in its ~/.surf/remote.
+  const scopedCredential = join(scratch, "scoped.json");
+  const fullCredential = join(scratch, "full.json");
+  const scopedAuthorize = await runSurf("remote", "authorize", "scoped", "--sites", "localhost", "--output", scopedCredential).catch((error) => error);
+  const fullAuthorize = await runSurf("remote", "authorize", "full", "--output", fullCredential).catch((error) => error);
+  const listenPort = await new Promise((resolve) => {
+    const probe = createServer().listen(0, "127.0.0.1", () => {
+      const { port: free } = probe.address();
+      probe.close(() => resolve(free));
+    });
+  });
+  const listenPreload = join(scratch, "listen-preload.cjs");
+  writeFileSync(
+    listenPreload,
+    `require(${JSON.stringify(join(repo, "native/listener.cjs"))}).parseListenEndpoint = () => ({ host: "127.0.0.1", port: ${listenPort}, display: "127.0.0.1:${listenPort}" });\n`,
+  );
+  writeFileSync(
+    nativeManifest.path,
+    hostWrapper(
+      `export SURF_LISTEN=100.64.1.1:${listenPort}\nexport NODE_OPTIONS=${JSON.stringify(`--require ${listenPreload}`)}\n`,
+    ),
+  );
+  const localHostPid = Number.parseInt(readFileSync(hostPidPath, "utf8"), 10);
+  rmSync(hostPidPath);
+  await terminateProcess(localHostPid, "Surf native host");
+  await waitFor(() => existsSync(hostPidPath), "Surf native host with a listener", 30_000);
+  await waitFor(() => runSurf("tab.list").then(() => true, () => false), "Surf native host with a listener to answer", 30_000);
+  const remoteSurf = (credential, ...args) =>
+    execFileAsync(process.execPath, [join(repo, "native/cli.cjs"), ...args], {
+      cwd: repo,
+      env: { ...env, SURF_REMOTE: `127.0.0.1:${listenPort}`, SURF_REMOTE_CREDENTIAL: credential },
+      timeout: 20_000,
+    }).then(
+      ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+      (error) => ({ code: error.code, stdout: error.stdout ?? "", stderr: error.stderr ?? "" }),
+    );
+  const otherTabId = String(tabIdFromOutput(await runSurf("tab.new", `${baseUrl}/fixture?other-site`)));
+  const scoped = {
+    newSubdomain: await remoteSurf(scopedCredential, "tab.new", `http://app.localhost:${port}/fixture?scoped`),
+  };
+  const scopedTabId = String(tabIdFromOutput(scoped.newSubdomain.stdout));
+  Object.assign(scoped, {
+    readOwn: await remoteSurf(scopedCredential, "page.text", "--tab-id", scopedTabId),
+    goOther: await remoteSurf(scopedCredential, "go", `${baseUrl}/list`, "--tab-id", scopedTabId, "--no-screenshot"),
+    newOther: await remoteSurf(scopedCredential, "tab.new", `${baseUrl}/fixture?scoped-other`),
+    readOther: await remoteSurf(scopedCredential, "page.text", "--tab-id", otherTabId),
+    tabList: await remoteSurf(scopedCredential, "tab.list"),
+  });
+  const full = {
+    readOther: await remoteSurf(fullCredential, "page.text", "--tab-id", otherTabId),
+    tabList: await remoteSurf(fullCredential, "tab.list", "--json"),
+  };
+  const tabsAfterScoped = JSON.parse(await runSurf("tab.list", "--json"));
+  const scopedSites = "this client's sites (localhost)";
+  const scopedExpected = {
+    goOther: `Error: 127.0.0.1 is not one of ${scopedSites}`,
+    newOther: `Error: 127.0.0.1 is not one of ${scopedSites}`,
+    readOther: `Error: The tab is on 127.0.0.1, which is not one of ${scopedSites}`,
+    tabList: "Error: tab.list isn't allowed for a client limited to sites (localhost)",
+  };
+  const scopedProof = { scopedAuthorize, fullAuthorize, scoped, full, tabsAfterScoped };
+  if (
+    !String(scopedAuthorize).includes("Sites: localhost\n") ||
+    !String(fullAuthorize).includes("Sites: all (no --sites)\n") ||
+    scoped.newSubdomain.code !== 0 ||
+    scoped.readOwn.code !== 0 ||
+    !scoped.readOwn.stdout.trim() ||
+    !Object.entries(scopedExpected).every(([name, line]) => scoped[name].code === 1 && scoped[name].stderr.includes(line)) ||
+    full.readOther.code !== 0 ||
+    !full.readOther.stdout.trim() ||
+    full.tabList.code !== 0 ||
+    !JSON.parse(full.tabList.stdout).some((tab) => String(tab.id) === otherTabId) ||
+    tabsAfterScoped.some((tab) => tab.url === `${baseUrl}/list` && String(tab.id) === scopedTabId) ||
+    tabsAfterScoped.some((tab) => tab.url.endsWith("?scoped-other"))
+  ) {
+    throw new Error(`site-scoped credentials were not enforced as expected: ${JSON.stringify(scopedProof)}`);
+  }
+  if (process.env.SURF_E2E_PROOF_DIR) {
+    writeFileSync(join(process.env.SURF_E2E_PROOF_DIR, "scoped-credentials.json"), JSON.stringify(scopedProof, null, 2));
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -1927,6 +2012,7 @@ setInterval(() => {}, 60_000);
         upload: { viaButton: "resume.txt", viaInput: "cover.txt", noChooserMs },
         harvest: { replay: replayed.value.length, drive: driven.value.length, collect: collected.length },
         excludedSites: { refused: ["go", "tab.new", "network", "use"], excludeRefusal },
+        scopedCredentials: { refused: Object.keys(scopedExpected), allowed: ["tab.new on a subdomain", "page.text on its tab"] },
         screenshotBytes: png.length,
         serviceWorker: workerTarget.url(),
       },

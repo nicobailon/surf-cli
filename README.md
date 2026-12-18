@@ -140,6 +140,14 @@ surf install --listen 100.101.102.103:4321
 
 `authorize` creates a mode-0600 credential containing the client's Ed25519 private identity and the pinned host identity. Move it to that client through an existing secure channel, then remove the generated copy from the host if it is no longer needed there. The host keeps only the client's public identity in `~/.surf/remote/remote-clients.json`.
 
+To limit a client to some sites, add `--sites`:
+
+```bash
+surf remote authorize agent-macbook --sites github.com,example.com --output ~/agent-macbook.surf-credential.json
+```
+
+Each site covers its subdomains. The host then refuses that client any command on another site: opening one (`go`, `tab.new`, `window.new`, `session.new`), reading or acting on a tab that is on one, and commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). A client authorized without `--sites` keeps full authority. The host checks the sites it saved in `remote-clients.json`, so editing the credential file changes nothing; to change them, revoke the client and authorize it again.
+
 From the authorized client:
 
 ```bash

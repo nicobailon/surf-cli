@@ -10,6 +10,7 @@ const fs = require("node:fs") as {
   rmSync(filePath: string, options: { recursive?: boolean; force?: boolean }): void;
   statSync(filePath: string): { mode: number };
   symlinkSync(target: string, linkPath: string): void;
+  writeFileSync(filePath: string, content: string, options?: { mode: number }): void;
 };
 const os = require("node:os") as { tmpdir(): string };
 const path = require("node:path") as { join(...parts: string[]): string };
@@ -19,7 +20,8 @@ const auth = require("../../native/remote-auth.cjs") as {
     label: string,
     outputPath: string,
     stateDir: string,
-  ): { id: string; output: string };
+    options?: { sites?: string },
+  ): { id: string; output: string; sites?: string[] };
   canonicalTranscript(
     role: string,
     clientId: string,
@@ -29,7 +31,7 @@ const auth = require("../../native/remote-auth.cjs") as {
     hostPublicKey: string,
   ): ByteBuffer;
   ensureHostIdentity(stateDir: string): { publicKey: string; privateKey: object };
-  listClients(stateDir: string): Array<{ id: string; label: string }>;
+  listClients(stateDir: string): Array<{ id: string; label: string; sites?: string[] }>;
   loadCredential(filePath: string): {
     clientId: string;
     label: string;
@@ -37,7 +39,7 @@ const auth = require("../../native/remote-auth.cjs") as {
     publicKey: string;
     privateKey: object;
   };
-  loadRegistry(stateDir: string): { clients: Array<Record<string, unknown>> };
+  loadRegistry(stateDir: string): { version: number; clients: Array<Record<string, unknown>> };
   revokeClient(label: string, stateDir: string): void;
   signChallenge(
     host: { publicKey: string; privateKey: object },
@@ -124,6 +126,54 @@ describe("remote authentication state", () => {
     expect(fs.readFileSync(path.join(stateDir, "remote-clients.json"), "utf8")).not.toContain(
       "privateKey",
     );
+  });
+
+  it("puts a client's sites in the registry and the credential, normalized", () => {
+    const stateDir = createState();
+    const output = path.join(stateDir, "agent.json");
+    const client = auth.authorizeClient("agent", output, stateDir, {
+      sites: "GitHub.com, *.example.com,https://docs.test/path,github.com",
+    });
+    const sites = ["github.com", "example.com", "docs.test"];
+    expect(client.sites).toEqual(sites);
+    expect(auth.loadRegistry(stateDir).clients[0].sites).toEqual(sites);
+    expect(JSON.parse(fs.readFileSync(output, "utf8")).sites).toEqual(sites);
+    expect(auth.listClients(stateDir)[0].sites).toEqual(sites);
+  });
+
+  it("leaves a client authorized without sites with no sites key", () => {
+    const stateDir = createState();
+    const output = path.join(stateDir, "laptop.json");
+    auth.authorizeClient("laptop", output, stateDir);
+    expect(auth.loadRegistry(stateDir).clients[0]).not.toHaveProperty("sites");
+    expect(JSON.parse(fs.readFileSync(output, "utf8"))).not.toHaveProperty("sites");
+    expect(auth.listClients(stateDir)[0]).not.toHaveProperty("sites");
+  });
+
+  it("refuses sites that aren't host names, and writes nothing", () => {
+    const stateDir = createState();
+    const output = path.join(stateDir, "agent.json");
+    expect(() => auth.authorizeClient("agent", output, stateDir, { sites: "" })).toThrow(
+      "--sites needs at least one host name",
+    );
+    expect(() =>
+      auth.authorizeClient("agent", output, stateDir, { sites: "github.com,not a host" }),
+    ).toThrow("--sites: not a host isn't a host name");
+    expect(() => auth.loadCredential(output)).toThrow();
+    expect(auth.listClients(stateDir)).toEqual([]);
+  });
+
+  it("fails closed on a registry whose sites were edited into something else", () => {
+    const stateDir = createState();
+    auth.authorizeClient("agent", path.join(stateDir, "agent.json"), stateDir, {
+      sites: "github.com",
+    });
+    const registry = auth.loadRegistry(stateDir);
+    registry.clients[0].sites = [];
+    fs.writeFileSync(path.join(stateDir, "remote-clients.json"), JSON.stringify(registry), {
+      mode: 0o600,
+    });
+    expect(() => auth.loadRegistry(stateDir)).toThrow("remote client sites are invalid");
   });
 
   it("binds signatures to both nonces and the pinned host identity", () => {

@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { normalizeSiteHost } = require("./site-match.cjs");
 
 const PROTOCOL_VERSION = 1;
 const NONCE_BYTES = 32;
@@ -27,6 +28,26 @@ function assertSafeLabel(label) {
 
 function assertClientId(clientId) {
   if (typeof clientId !== "string" || !CLIENT_ID_PATTERN.test(clientId)) throw new Error("remote client ID is invalid");
+}
+
+// A client's sites (surf remote authorize --sites): host names it is limited to, with their
+// subdomains. A client without sites has full authority.
+function parseSites(input) {
+  const items = (Array.isArray(input) ? input : String(input).split(",")).map((item) => String(item).trim()).filter(Boolean);
+  if (items.length === 0) throw new Error("--sites needs at least one host name, such as --sites example.com");
+  const sites = items.map((item) => {
+    const host = normalizeSiteHost(item);
+    if (!host) throw new Error(`--sites: ${item} isn't a host name`);
+    return host;
+  });
+  return [...new Set(sites)];
+}
+
+function assertSites(sites) {
+  if (sites === undefined) return;
+  if (!Array.isArray(sites) || sites.length === 0 || sites.some((site) => typeof site !== "string" || normalizeSiteHost(site) !== site)) {
+    throw new Error("remote client sites are invalid");
+  }
 }
 
 function statePaths(stateDir = getStateDir()) {
@@ -143,6 +164,7 @@ function loadRegistry(stateDir = getStateDir()) {
     assertClientId(client.id);
     assertSafeLabel(client.label);
     importPublicKey(client.publicKey);
+    assertSites(client.sites);
   }
   return value;
 }
@@ -152,8 +174,9 @@ function saveRegistry(stateDir, registry) {
   atomicWriteJson(registryPath, registry);
 }
 
-function authorizeClient(label, outputPath, stateDir = getStateDir()) {
+function authorizeClient(label, outputPath, stateDir = getStateDir(), { sites } = {}) {
   assertSafeLabel(label);
+  const scope = sites === undefined ? {} : { sites: parseSites(sites) };
   if (typeof outputPath !== "string" || !outputPath) throw new Error("--output is required for remote authorize");
   ensureStateDir(stateDir);
   const host = ensureHostIdentity(stateDir);
@@ -168,6 +191,7 @@ function authorizeClient(label, outputPath, stateDir = getStateDir()) {
     label,
     publicKey: exportKey(pair.publicKey, "spki"),
     createdAt: new Date().toISOString(),
+    ...scope,
   };
   const credential = {
     version: 1,
@@ -176,6 +200,7 @@ function authorizeClient(label, outputPath, stateDir = getStateDir()) {
     privateKey: exportKey(pair.privateKey, "pkcs8"),
     publicKey: client.publicKey,
     hostPublicKey: host.publicKey,
+    ...scope,
   };
   registry.clients.push(client);
   saveRegistry(stateDir, registry);
@@ -190,7 +215,7 @@ function authorizeClient(label, outputPath, stateDir = getStateDir()) {
 }
 
 function listClients(stateDir = getStateDir()) {
-  return loadRegistry(stateDir).clients.map(({ id, label, createdAt }) => ({ id, label, createdAt }));
+  return loadRegistry(stateDir).clients.map(({ id, label, createdAt, sites }) => ({ id, label, createdAt, ...(sites ? { sites } : {}) }));
 }
 
 function revokeClient(label, stateDir = getStateDir()) {
@@ -216,6 +241,7 @@ function loadCredential(credentialPath) {
   const privateKey = importPrivateKey(value.privateKey);
   const publicKey = importPublicKey(value.publicKey);
   importPublicKey(value.hostPublicKey);
+  assertSites(value.sites);
   return { ...value, path: resolved, privateKey, publicKeyObject: publicKey };
 }
 
@@ -269,6 +295,7 @@ module.exports = {
   loadCredential,
   loadHostIdentity,
   loadRegistry,
+  parseSites,
   revokeClient,
   signChallenge,
   signProof,

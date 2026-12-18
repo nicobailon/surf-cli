@@ -184,16 +184,21 @@ if (args[0] === "remote" && !helpRequested()) {
       const label = remoteArgs[1];
       const outputIndex = remoteArgs.indexOf("--output");
       const output = outputIndex === -1 ? undefined : remoteArgs[outputIndex + 1];
-      if (!label || !output || output.startsWith("--")) throw new Error("Usage: surf remote authorize <label> --output <credential-file>");
-      const client = authorizeClient(label, output, stateDir);
+      const sitesIndex = remoteArgs.indexOf("--sites");
+      const sites = sitesIndex === -1 ? undefined : remoteArgs[sitesIndex + 1];
+      if (!label || label.startsWith("--") || !output || output.startsWith("--") || (sitesIndex !== -1 && (!sites || sites.startsWith("--")))) {
+        throw new Error("Usage: surf remote authorize <label> [--sites <host,host>] --output <credential-file>");
+      }
+      const client = authorizeClient(label, output, stateDir, { sites });
       console.log(`Authorized remote client: ${client.label}`);
+      console.log(`Sites: ${client.sites ? client.sites.join(", ") : "all (no --sites)"}`);
       console.log(`Credential: ${client.output}`);
       process.exit(0);
     }
     if (subcommand === "list") {
       const clients = listClients(stateDir);
       if (clients.length === 0) console.log("No authorized remote clients.");
-      else for (const client of clients) console.log(`${client.label}\t${client.id}\t${client.createdAt}`);
+      else for (const client of clients) console.log(`${client.label}\t${client.id}\t${client.createdAt}\t${client.sites ? client.sites.join(",") : "all sites"}`);
       process.exit(0);
     }
     if (subcommand === "revoke") {
@@ -203,7 +208,7 @@ if (args[0] === "remote" && !helpRequested()) {
       console.log(`Revoked remote client: ${label}`);
       process.exit(0);
     }
-    console.error("Usage: surf remote authorize <label> --output <credential-file> | list | revoke <label>");
+    console.error("Usage: surf remote authorize <label> [--sites <host,host>] --output <credential-file> | list | revoke <label>");
     process.exit(1);
   } catch (error) {
     console.error(`Error: ${error.message}`);
@@ -1789,12 +1794,18 @@ const TOOLS = {
     desc: "Remote access credentials (run on the browser host)",
     commands: {
       "remote authorize": {
-        desc: "Create a credential file for a remote client (full Surf authority, mode 0600)",
+        desc: "Create a credential file for a remote client (mode 0600); without --sites it has full Surf authority",
         args: ["label"],
-        opts: { output: "Credential file to write (required)" },
-        examples: [{ cmd: "remote authorize laptop --output ./laptop.json", desc: "Authorize a client" }],
+        opts: {
+          output: "Credential file to write (required)",
+          sites: "Limit the client to these sites and their subdomains, comma-separated; it can't open, read or act on any other",
+        },
+        examples: [
+          { cmd: "remote authorize laptop --output ./laptop.json", desc: "Authorize a client" },
+          { cmd: "remote authorize agent --sites github.com,example.com --output ./agent.json", desc: "Authorize a client for two sites only" },
+        ],
       },
-      "remote list": { desc: "List authorized remote clients", args: [] },
+      "remote list": { desc: "List authorized remote clients and their sites", args: [] },
       "remote revoke": { desc: "Revoke a remote client", args: ["label"] },
     },
   },
@@ -2211,7 +2222,7 @@ More Help:
   --remote-tls             Use TLS through a TLS-terminating reverse proxy
   --remote-tls-ca <path>   Replace system roots with a custom CA bundle
   --remote-tls-server-name <name>  Override TLS SNI and certificate identity
-  surf remote authorize <label> --output <path>
+  surf remote authorize <label> [--sites <host,host>] --output <path>
   surf remote list | surf remote revoke <label>
   surf --help-full           All commands
   surf --llm-context         Compact reference for AI agents

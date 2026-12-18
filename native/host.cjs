@@ -37,7 +37,7 @@ const { createHostLog } = require("./host-log.cjs");
 const { takeFrames } = require("./stdin-frames.cjs");
 const { parseListenEndpoint } = require("./listener.cjs");
 const { getStateDir } = require("./remote-auth.cjs");
-const { createFrameParser, createServerAuthSession, createSocketWriter, isClientAuthorized, writeFrame, MAX_FRAME_BYTES } = require("./remote-transport.cjs");
+const { createFrameParser, createServerAuthSession, createSocketWriter, findClient, writeFrame, MAX_FRAME_BYTES } = require("./remote-transport.cjs");
 const { HostSessionManager, resolveRequestDeadlineMs } = require("./host-sessions.cjs");
 const { abortError, abortableDelay, throwIfAborted } = require("./abort.cjs");
 const { BoundedAiQueue } = require("./ai-queue.cjs");
@@ -81,7 +81,7 @@ const HOST_VERSION = process.env.SURF_TEST_HOST_VERSION || require("../package.j
 const { classifyTool } = require("./tool-scope.cjs");
 const { fromExtensionError, surfError } = require("./surf-error.cjs");
 const { readExcludedSites } = require("./config.cjs");
-const { matchSite } = require("./site-match.cjs");
+const { matchSite, urlHost } = require("./site-match.cjs");
 const {
   DEFAULT_VIDEO_FPS,
   VideoRecorder,
@@ -575,6 +575,7 @@ function sendOwnedExtensionMessage(request, message) {
 // Excluded sites (surf config exclude): the host refuses the extension messages that open one, read
 // its cookies for a direct request, or capture the network of a tab on one. Each check reads
 // ~/surf.json, so a change applies at once; a file that can't be read refuses (fails closed).
+// The same checks hold a site-scoped remote client (surf remote authorize --sites) to its sites.
 const SITE_URL_MESSAGES = new Set([
   "EXECUTE_NAVIGATE", "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL", "SMOKE_TEST",
 ]);
@@ -583,50 +584,85 @@ const SITE_CAPTURE_MESSAGES = new Set([
   "START_NETWORK_CAPTURE", "READ_NETWORK_REQUESTS", "EXPORT_NETWORK_REQUESTS", "GET_NETWORK_ENTRIES", "STREAM_NETWORK",
   "GET_NETWORK_ENTRY", "GET_RESPONSE_BODY", "GET_NETWORK_ORIGINS", "GET_NETWORK_STATS",
 ]);
+// Pages that belong to no site, which a site-scoped client may still open and use.
+const NO_SITE_URL = /^(about:blank|chrome:\/\/newtab\/?)$/i;
 
 function siteChecked(message) {
   return SITE_URL_MESSAGES.has(message?.type) || SITE_CAPTURE_MESSAGES.has(message?.type);
+}
+
+/** The sites a remote client is limited to (surf remote authorize --sites), or null for full authority. */
+function clientSites(request) {
+  return request?.context?.sites ?? null;
 }
 
 function siteExcludedError(host) {
   return surfError("site_excluded", `${host} is excluded (surf config exclude); surf config unexclude ${host} allows it`);
 }
 
-/** Throws site_excluded when one of the URLs falls under an excluded site. */
-function refuseExcludedUrls(urls, sites = readExcludedSites()) {
+function siteNotAllowedError(url, sites, { tab = false } = {}) {
+  const place = urlHost(url) || url || "a page with no URL";
+  const subject = tab ? `The tab is on ${place}, which` : place;
+  return surfError("site_not_allowed", `${subject} is not one of this client's sites (${sites.join(", ")})`);
+}
+
+/** Throws site_excluded for a URL under an excluded site, and site_not_allowed for one outside the client's sites. */
+function refuseSiteUrls(request, urls, excluded = readExcludedSites(), { tab = false } = {}) {
+  const sites = clientSites(request);
   for (const url of urls) {
-    const host = matchSite(url, sites);
+    const host = matchSite(url, excluded);
     if (host) throw siteExcludedError(host);
+    if (!sites || (!tab && !url) || NO_SITE_URL.test(url || "") || matchSite(url, sites)) continue;
+    throw siteNotAllowedError(url, sites, { tab });
   }
 }
 
-// Throws site_excluded when the tab (resolved by the extension as for the message it guards) is on
-// an excluded site.
-async function refuseExcludedTab(request, tabId, { windowId, strictTarget } = {}, sites = readExcludedSites()) {
-  if (sites.length === 0) return;
+// Throws when the tab (resolved by the extension as for the message it guards) is on an excluded
+// site, or outside the client's sites.
+async function refuseSiteTab(request, tabId, { windowId, strictTarget } = {}, excluded = readExcludedSites()) {
+  if (excluded.length === 0 && !clientSites(request)) return;
   const tab = await sendExtensionRequest(request, "site_check", {
     type: "GET_PLAYBOOK_RECORD_CONTEXT",
     tabId,
     ...(windowId === undefined ? {} : { windowId }),
     ...(strictTarget ? { strictTarget: true } : {}),
   }, 10000);
-  refuseExcludedUrls([tab?.url], sites);
+  refuseSiteUrls(request, [tab?.url], excluded, { tab: true });
 }
 
-async function refuseExcludedSite(request, message) {
+async function refuseSite(request, message) {
   if (!siteChecked(message)) return;
-  const sites = readExcludedSites();
-  if (sites.length === 0) return;
+  const excluded = readExcludedSites();
+  if (excluded.length === 0 && !clientSites(request)) return;
   if (SITE_URL_MESSAGES.has(message.type)) {
-    refuseExcludedUrls([message.url, ...(Array.isArray(message.urls) ? message.urls : [])], sites);
+    refuseSiteUrls(request, [message.url, ...(Array.isArray(message.urls) ? message.urls : [])], excluded);
     return;
   }
-  await refuseExcludedTab(request, message.tabId, message, sites);
+  await refuseSiteTab(request, message.tabId, message, excluded);
+}
+
+// What a site-scoped client may run besides commands on a tab of its sites: open a tab, window or
+// session (its URL is checked like any other) and wait. Everything that reads or changes the
+// browser beyond one tab (tab.list, windows, history, bookmarks, the AI commands) is refused.
+const SCOPED_CLIENT_TOOLS = new Set(["tab.new", "new_tab", "tabs_create", "window.new", "session.new", "wait"]);
+const SCOPED_CLIENT_REFUSED = new Set(["bookmark.add", "bookmark.remove"]);
+
+/** Throws site_not_allowed when a site-scoped client asks for a command outside its sites. */
+function refuseOutOfScopeTool(request) {
+  const sites = clientSites(request);
+  if (!sites) return;
+  const { scope, targetUse } = request.classification || {};
+  if (targetUse === "default-tab" && scope !== "provider" && !SCOPED_CLIENT_REFUSED.has(request.tool)) {
+    refuseSiteUrls(request, [request.target?.url], [], { tab: true });
+    return;
+  }
+  if (SCOPED_CLIENT_TOOLS.has(request.tool)) return;
+  throw surfError("site_not_allowed", `${request.tool} isn't allowed for a client limited to sites (${sites.join(", ")})`);
 }
 
 function requestCallExtension(request, tool, message, timeoutMs = 30000, cleanup = false) {
   if (siteChecked(message)) {
-    return refuseExcludedSite(request, message).then(() => sendExtensionRequest(request, tool, message, timeoutMs, cleanup));
+    return refuseSite(request, message).then(() => sendExtensionRequest(request, tool, message, timeoutMs, cleanup));
   }
   return sendExtensionRequest(request, tool, message, timeoutMs, cleanup);
 }
@@ -1644,9 +1680,9 @@ async function runHostPlaybook(msg, request) {
   // reads and captures are each refused again where they reach the extension.
   const targets = op.chain ? op.chain.map((step) => playbook.ops.get(step.op)).filter(Boolean) : [op];
   const opUrls = [url, ...targets.flatMap((target) => [...(target.origins || []), target.request?.url, target.open])].filter(Boolean);
-  refuseExcludedUrls(opUrls);
+  refuseSiteUrls(request, opUrls);
   // An op without a site (surf use page read) runs on the tab as it is: check the tab's site.
-  if (opUrls.length === 0) await refuseExcludedTab(request, request.target?.tabId ?? msg.tabId);
+  if (opUrls.length === 0) await refuseSiteTab(request, request.target?.tabId ?? msg.tabId);
   // Before anything is sent: a write, or a chain with a write step, needs --write. The refusal
   // names the method and URL as the op writes them, so no input value is printed.
   const unsent = (op.chain ? op.chain.map((step) => playbook.ops.get(step.op)) : [op]).find((target) => target?.effect === "write" && target.safety.authorization === "explicit");
@@ -1743,7 +1779,7 @@ async function runHook(msg, request) {
     throw new Error("a playbook record is open on this tab; stop it (surf pb record stop) before running surf hook");
   }
   // Refused before capture starts on the tab; the hook's navigation would be refused too.
-  refuseExcludedUrls([params.url]);
+  refuseSiteUrls(request, [params.url]);
   const context = pipelineContext(request, tabId);
   const capture = await captureHook({ url: params.url, steps: params.steps || [], tabId, ...context });
   const source = { url: params.template, goal: params.goal, ...(params.do ? { do: params.do } : {}), ...(params.match === undefined ? {} : { match: params.match }) };
@@ -3013,7 +3049,7 @@ function handleToolRequest(msg, socket, requestContext = requestStorage.getStore
   const finalMsg = { ...extensionMsg, id };
   if (windowId) finalMsg.windowId = windowId;
   if (siteChecked(finalMsg)) {
-    refuseExcludedSite(requestContext, finalMsg)
+    refuseSite(requestContext, finalMsg)
       .then(() => writeMessage(finalMsg))
       .catch((error) => {
         pendingToolRequests.delete(id);
@@ -3520,17 +3556,19 @@ const handleClient = (socket) => {
       return;
     }
     if (isRemote) {
-      let authorized = false;
+      let client = null;
       try {
-        authorized = Boolean(principal && isClientAuthorized(stateDir, principal.clientId));
+        client = principal ? findClient(stateDir, principal.clientId) : null;
       } catch (error) {
         log(`Remote authorization registry check failed: ${error.message}`);
       }
-      if (!authorized) {
+      if (!client) {
         await sendSocket(socket, { error: "remote client authorization is unavailable or revoked" }).catch(() => {});
         socket.destroy();
         return;
       }
+      // Its sites (surf remote authorize --sites), read with the registry on each request.
+      context.sites = client.sites ?? null;
     }
 
     if (isRemote && msg.type && msg.type.startsWith("transfer_")) {
@@ -3584,6 +3622,7 @@ const handleClient = (socket) => {
         throwIfAborted(request.signal, "Request cancelled");
         await prepareToolRequest(msg, request);
         throwIfAborted(request.signal, "Request cancelled");
+        refuseOutOfScopeTool(request);
         requestStorage.run(request, () => handleToolRequest(msg, socket, request));
       } catch (e) {
         await discardRequestTransfers(msg, transferState);
@@ -3606,7 +3645,9 @@ const handleClient = (socket) => {
       log(`Handling stream_request: ${msg.streamType}`);
       try {
         const target = await resolveStreamRequest(msg);
-        await refuseExcludedSite({ tool: "network", signal: new AbortController().signal }, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
+        const streamRequest = { tool: "network", signal: new AbortController().signal, context };
+        if (clientSites(streamRequest)) refuseSiteUrls(streamRequest, [target.url], [], { tab: true });
+        await refuseSite(streamRequest, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
         handleStreamRequest(msg, socket, target);
       } catch (error) {
         sessionManager.stopStream(context);

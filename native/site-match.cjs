@@ -40,17 +40,23 @@ function hostMatches(host, pattern) {
   return host === pattern || host.endsWith(`.${pattern}`);
 }
 
-/** The listed host a URL (or bare host) falls under, or null. Only http and https URLs match. */
-function matchSite(url, hosts) {
-  if (typeof url !== "string" || !Array.isArray(hosts) || hosts.length === 0) return null;
+/** The host a URL (or bare host) opens, lower case; null when it isn't an http or https URL. */
+function urlHost(url) {
+  if (typeof url !== "string") return null;
   const text = url.trim();
   const parsed = /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/]+:\d/.test(text)
     ? parseHost(text)
     : parseHost(`https://${text}`);
   // Whatever the browser would open: no label rules here (Chrome opens a_b.mybank.com).
-  const host = parsed?.toLowerCase().replace(/\.+$/, "");
+  return parsed?.toLowerCase().replace(/\.+$/, "") || null;
+}
+
+/** The listed host a URL (or bare host) falls under, or null. Only http and https URLs match. */
+function matchSite(url, hosts) {
+  if (!Array.isArray(hosts) || hosts.length === 0) return null;
+  const host = urlHost(url);
   if (!host) return null;
   return hosts.find((pattern) => hostMatches(host, pattern)) ?? null;
 }
 
-module.exports = { normalizeSiteHost, hostMatches, matchSite };
+module.exports = { normalizeSiteHost, hostMatches, matchSite, urlHost };
