@@ -1056,11 +1056,7 @@ describe("native host protocol integration", () => {
     it("refuses a command on a tab outside its sites", async () => {
       const remote = await remoteHost("example.test");
       remote.host.setTargetUrl("https://mail.other.test/inbox");
-      const cli = runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
-      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", {
-        url: "https://mail.other.test/inbox",
-      });
-      const result = await cli;
+      const result = await runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(
         `Error: The tab is on mail.other.test, which is not one of ${sites}`,
@@ -1209,6 +1205,64 @@ describe("native host protocol integration", () => {
       await remote.host.expectNoMessage(
         (message) => message.type === "RELOAD_EXTENSION" || message.type === "FRAME_SWITCH",
         "reload or frame",
+      );
+    });
+
+    it("refuses a close_tab batch step on a tab that is on another site", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(
+        ["batch", "--tab-id", "42", "--actions", JSON.stringify([{ type: "close_tab" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://mail.other.test/" });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      await remote.host.expectNoMessage((message) => message.type === "CLOSE_TAB", "close");
+    });
+
+    it("refuses a command the host answers itself on a tab of another site", async () => {
+      const remote = await remoteHost("example.test");
+      remote.host.setTargetUrl("https://mail.other.test/inbox?token=abc");
+      const result = await runCli(["tab.name", "probe"], remote.host.socketPath, remote.cliEnv);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `Error: The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      expect(result.stdout).not.toContain("token=abc");
+    });
+
+    it("refuses streams, a remote: path and a batch step's host path", async () => {
+      const remote = await remoteHost("example.test");
+      const stream = await runCli(["console", "--stream"], remote.host.socketPath, remote.cliEnv);
+      expect(stream.stderr).toContain(
+        "console --stream isn't allowed for a client limited to sites (example.test)",
+      );
+      const upload = await runCli(
+        ["upload", "--ref", "e1", "--files", "remote:/etc/hosts"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(upload.code).toBe(1);
+      expect(upload.stderr).toContain(
+        "remote:/etc/hosts isn't allowed for a client limited to sites (example.test)",
+      );
+      const shot = await runCli(
+        ["batch", "--actions", JSON.stringify([{ type: "screenshot", output: "/tmp/shot.png" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(shot.code).toBe(1);
+      expect(shot.stderr).toContain(
+        "/tmp/shot.png isn't allowed for a client limited to sites (example.test)",
+      );
+      await remote.host.expectNoMessage(
+        (message) =>
+          ["STREAM_CONSOLE", "UPLOAD_FILE", "EXECUTE_SCREENSHOT"].includes(String(message.type)),
+        "stream, upload or screenshot",
       );
     });
 

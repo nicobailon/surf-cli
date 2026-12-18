@@ -630,11 +630,11 @@ async function refuseSiteTab(request, tabId, { windowId, strictTarget } = {}, ex
   refuseSiteUrls(request, [tab?.url], excluded, { tab: true });
 }
 
-// Messages a site-scoped client's commands send that act on no tab: they open a URL (checked as
-// one) or find the tab a command targets.
+// Messages a site-scoped client's commands send whose tab isn't checked: they open a URL (checked
+// as one), find the tab a command targets, or stop a capture.
 const NO_TAB_MESSAGES = new Set([
   "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL", "SMOKE_TEST",
-  "TARGET_RESOLVE", "TARGET_INSPECT",
+  "TARGET_RESOLVE", "TARGET_INSPECT", "STOP_NETWORK_CAPTURE",
 ]);
 
 // A site-scoped client's messages are each checked as they go to the extension, so a batch, a
@@ -679,14 +679,38 @@ function scopedToolError(tool, sites) {
  */
 function refuseScopedTool(request, tool = request.tool, args = request.args) {
   const sites = clientSites(request);
-  if (!sites || SCOPED_CLIENT_TOOLS.has(tool)) return;
+  if (!sites) return;
+  // A batch or workflow step's paths are the host's own files: only a command's transferred files are allowed.
+  if (tool !== request.tool) refuseScopedPaths(request, args, []);
+  if (SCOPED_CLIENT_TOOLS.has(tool)) return;
   const { scope, targetUse } = classifyTool(tool, args || {});
   if (targetUse === "default-tab" && scope !== "provider" && !SCOPED_CLIENT_REFUSED.has(tool)) return;
   throw scopedToolError(tool, sites);
 }
 
+// Arguments that name a file on the host, unless the client sent the file (surf remote paths).
+const PATH_FIELDS = ["files", "file", "edit-image", "generate-image", "savePath", "output", "autoScreenshotOutput"];
+
+/** Throws site_not_allowed when a site-scoped client names a file on the host (a remote: path, or a step's path). */
+function refuseScopedPaths(request, args = {}, descriptors = []) {
+  const sites = clientSites(request);
+  if (!sites) return;
+  for (const field of PATH_FIELDS) {
+    if (args?.[field] === undefined) continue;
+    const descriptor = descriptors.find((entry) => entry?.field === field);
+    if (!descriptor || descriptor.pathKind === "remote") {
+      throw scopedToolError(descriptor?.original ?? [args[field]].flat()[0], sites);
+    }
+  }
+}
+
+/** Throws site_not_allowed when a site-scoped client's command targets a tab outside its sites. */
+function refuseScopedTarget(request) {
+  if (clientSites(request) && request.target) refuseSiteUrls(request, [request.target.url], [], { tab: true });
+}
+
 function requestCallExtension(request, tool, message, timeoutMs = 30000, cleanup = false) {
-  if (siteCheckedFor(request, message, cleanup || tool === "close_tab")) {
+  if (siteCheckedFor(request, message, cleanup)) {
     return refuseSite(request, message).then(() => sendExtensionRequest(request, tool, message, timeoutMs, cleanup));
   }
   return sendExtensionRequest(request, tool, message, timeoutMs, cleanup);
@@ -3651,6 +3675,7 @@ const handleClient = (socket) => {
       log(`Handling tool_request: ${msg.method} ${tool}${principal ? ` for ${principal.label}` : ""}`);
       try {
         if (tool.startsWith("oracle.")) oracleHost.assertLocal(request);
+        refuseScopedPaths(request, msg.params?.args, msg._surfPaths);
         if (isRemote) {
           await applyRequestTransfers(msg, request, transferState, ensureTransferState);
           request.args = msg.params?.args || {};
@@ -3659,6 +3684,8 @@ const handleClient = (socket) => {
         await prepareToolRequest(msg, request);
         throwIfAborted(request.signal, "Request cancelled");
         refuseScopedTool(request);
+        // Commands the host answers itself (tab.name, a record's status) send no message to check.
+        refuseScopedTarget(request);
         requestStorage.run(request, () => handleToolRequest(msg, socket, request));
       } catch (e) {
         await discardRequestTransfers(msg, transferState);
@@ -3680,9 +3707,10 @@ const handleClient = (socket) => {
       }
       log(`Handling stream_request: ${msg.streamType}`);
       try {
+        // A stream keeps sending after its tab leaves the site, so a site-scoped client gets none.
+        if (context.sites) throw scopedToolError(`${msg.streamType === "STREAM_CONSOLE" ? "console" : "network"} --stream`, context.sites);
         const target = await resolveStreamRequest(msg);
-        const streamRequest = { tool: msg.streamType === "STREAM_CONSOLE" ? "console" : "network", signal: new AbortController().signal, context };
-        await refuseSite(streamRequest, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
+        await refuseSite({ tool: "network", signal: new AbortController().signal }, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
         handleStreamRequest(msg, socket, target);
       } catch (error) {
         sessionManager.stopStream(context);
