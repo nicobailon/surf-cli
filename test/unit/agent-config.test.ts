@@ -91,7 +91,10 @@ describe("configureAgent: Claude Code (~/.claude.json)", () => {
     const original = '{"mine": true}\n';
     const file = write(home, ".claude.json", original);
     configureAgent("claude", { home, server });
-    const second = configureAgent("claude", { home, server: { command: "/other/node", args: server.args } });
+    const second = configureAgent("claude", {
+      home,
+      server: { command: "/other/node", args: server.args },
+    });
     expect(second).toMatchObject({ status: "updated", backup: "~/.claude.json.surf-backup" });
     expect(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.surf.command).toBe("/other/node");
     expect(fs.readFileSync(`${file}.surf-backup`, "utf8")).toBe(original);
