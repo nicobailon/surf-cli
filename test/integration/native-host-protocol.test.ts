@@ -889,6 +889,8 @@ describe("native host protocol integration", () => {
       [["go", "https://app.mybank.com/login"], "EXECUTE_NAVIGATE"],
       [["go", "MYBANK.COM"], "EXECUTE_NAVIGATE"],
       [["tab.new", "https://mybank.com/"], "NEW_TAB"],
+      [["window.new", "--url", "https://mybank.com/"], "WINDOW_NEW"],
+      [["session.new", "bank", "--url", "https://mybank.com/"], "SESSION_CREATE_TARGET"],
     ])("refuses surf %j before it reaches the browser", async (args, type) => {
       const env = excluding();
       const host = await startHostHarness(env);
@@ -921,6 +923,17 @@ describe("native host protocol integration", () => {
       await answer(host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://notmybank.com/" });
       await answer(host, "READ_NETWORK_REQUESTS", { requests: [] });
       expect((await allowed).code).toBe(0);
+    });
+
+    it("refuses reading a captured response body from a tab on an excluded site", async () => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const cli = runCli(["network.body", "r_1"], host.socketPath, env);
+      await answer(host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://mybank.com/" });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Error: ${refusal}`);
+      await host.expectNoMessage((message) => message.type === "GET_RESPONSE_BODY", "body read");
     });
 
     it("refuses surf hook on an excluded site before capture starts", async () => {

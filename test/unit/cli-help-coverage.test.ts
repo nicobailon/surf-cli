@@ -295,6 +295,19 @@ describe("surf config exclude", () => {
     );
   });
 
+  it("writes through a symlinked ~/surf.json instead of replacing the link", () => {
+    const dir = home();
+    const real = path.join(dir, "dotfiles-surf.json");
+    fs.renameSync(path.join(dir, "surf.json"), real);
+    fs.symlinkSync(real, path.join(dir, "surf.json"));
+    expect(surfIn(dir, "config", "exclude", "mybank.com").code).toBe(0);
+    expect(fs.lstatSync(path.join(dir, "surf.json")).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(real, "utf8"))).toEqual({
+      settleMs: 500,
+      exclude: ["mybank.com"],
+    });
+  });
+
   it("refuses what isn't a host name and a surf.json it can't read", () => {
     const dir = home();
     expect(surfIn(dir, "config", "exclude", "my bank")).toMatchObject({

@@ -49,6 +49,9 @@ describe("site-match", () => {
     // The host is the part after the user info, as the browser reads it.
     expect(matchSite("https://mybank.com@evil.test/", sites)).toBeNull();
     expect(matchSite("https://evil.test@mybank.com/", sites)).toBe("mybank.com");
+    // Hosts the browser opens though they break the label rules.
+    expect(matchSite("https://a_b.mybank.com/x", sites)).toBe("mybank.com");
+    expect(matchSite(`https://${"a".repeat(70)}.mybank.com/`, sites)).toBe("mybank.com");
     expect(matchSite("about:blank", sites)).toBeNull();
     expect(matchSite("chrome://settings", sites)).toBeNull();
     expect(matchSite(undefined, sites)).toBeNull();

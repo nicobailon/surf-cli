@@ -575,8 +575,14 @@ function sendOwnedExtensionMessage(request, message) {
 // Excluded sites (surf config exclude): the host refuses the extension messages that open one, read
 // its cookies for a direct request, or capture the network of a tab on one. Each check reads
 // ~/surf.json, so a change applies at once; a file that can't be read refuses (fails closed).
-const SITE_URL_MESSAGES = new Set(["EXECUTE_NAVIGATE", "NEW_TAB", "GET_DIRECT_REQUEST_CONTEXT"]);
-const SITE_CAPTURE_MESSAGES = new Set(["START_NETWORK_CAPTURE", "READ_NETWORK_REQUESTS", "EXPORT_NETWORK_REQUESTS", "GET_NETWORK_ENTRIES", "STREAM_NETWORK"]);
+const SITE_URL_MESSAGES = new Set([
+  "EXECUTE_NAVIGATE", "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL",
+]);
+// Capture is checked per tab: a tab on an excluded site, by its current URL.
+const SITE_CAPTURE_MESSAGES = new Set([
+  "START_NETWORK_CAPTURE", "READ_NETWORK_REQUESTS", "EXPORT_NETWORK_REQUESTS", "GET_NETWORK_ENTRIES", "STREAM_NETWORK",
+  "GET_NETWORK_ENTRY", "GET_RESPONSE_BODY", "GET_NETWORK_ORIGINS", "GET_NETWORK_STATS",
+]);
 
 function siteChecked(message) {
   return SITE_URL_MESSAGES.has(message?.type) || SITE_CAPTURE_MESSAGES.has(message?.type);

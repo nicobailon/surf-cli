@@ -137,7 +137,9 @@ function readExcludedSites() {
 
 /** Writes the exclude list to ~/surf.json, keeping its other keys. */
 function writeExcludedSites(hosts) {
-  const configPath = homeConfigPath();
+  // A symlinked ~/surf.json (managed dotfiles) is written through, not replaced.
+  let configPath = homeConfigPath();
+  try { configPath = fs.realpathSync(configPath); } catch {}
   const config = readHomeConfig();
   if (hosts.length > 0) config.exclude = hosts;
   else delete config.exclude;
@@ -146,7 +148,7 @@ function writeExcludedSites(hosts) {
   try { mode = fs.statSync(configPath).mode & 0o777; } catch {}
   fs.writeFileSync(temp, JSON.stringify(config, null, 2) + "\n", { mode });
   fs.renameSync(temp, configPath);
-  if (cachedConfigPath === configPath) clearCache();
+  clearCache();
   return configPath;
 }
 

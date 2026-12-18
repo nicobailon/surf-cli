@@ -26,7 +26,7 @@ function cleanHost(host) {
 function normalizeSiteHost(input) {
   if (typeof input !== "string") return null;
   const text = input.trim().replace(/^\*?\.+/, "");
-  if (!text) return null;
+  if (!text || /^\d+$/.test(text)) return null; // a bare number would read as an IPv4 address
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return cleanHost(parseHost(text));
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(text)) return null; // about:, data:, mailto: and the like
   if (/[\s/?#@]/.test(text.replace(/[/?#].*$/, ""))) return null;
@@ -43,9 +43,11 @@ function hostMatches(host, pattern) {
 function matchSite(url, hosts) {
   if (typeof url !== "string" || !Array.isArray(hosts) || hosts.length === 0) return null;
   const text = url.trim();
-  const host = /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/]+:\d/.test(text)
-    ? cleanHost(parseHost(text))
-    : cleanHost(parseHost(`https://${text}`));
+  const parsed = /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/]+:\d/.test(text)
+    ? parseHost(text)
+    : parseHost(`https://${text}`);
+  // Whatever the browser would open: no label rules here (Chrome opens a_b.mybank.com).
+  const host = parsed?.toLowerCase().replace(/\.+$/, "");
   if (!host) return null;
   return hosts.find((pattern) => hostMatches(host, pattern)) ?? null;
 }
