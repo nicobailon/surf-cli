@@ -2,7 +2,6 @@ import { defineConfig } from "vite";
 import { resolve } from "path";
 import { cpSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -33,14 +32,6 @@ export default defineConfig({
     },
   },
   plugins: [
-    nodePolyfills({
-      include: ["crypto", "stream", "buffer", "events", "http", "vm", "process"],
-      globals: {
-        Buffer: true,
-        global: true,
-        process: true,
-      },
-    }),
     {
       name: "copy-extension-files",
       writeBundle() {
