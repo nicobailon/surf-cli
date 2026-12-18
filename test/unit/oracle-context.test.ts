@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const B = require("buffer").Buffer;
+const B = require("node:buffer").Buffer;
 
 const { assembleContext } = require("../../native/oracle-context.cjs");
 

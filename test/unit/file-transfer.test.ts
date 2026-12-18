@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const B = require("buffer").Buffer;
+const B = require("node:buffer").Buffer;
 
 const transfer = require("../../native/file-transfer.cjs");
 
