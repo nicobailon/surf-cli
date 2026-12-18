@@ -1782,7 +1782,11 @@ setInterval(() => {}, 60_000);
     return copies.join(",");
   };
   const copiesBeforeRead = await contentScriptCopies();
-  const staleRead = await runSurf("read", "--tab-id", staleTabId);
+  // Two commands at once find the script gone; they share one injection.
+  const [staleRead, twinRead] = await Promise.all([
+    runSurf("read", "--tab-id", staleTabId),
+    runSurf("read", "--tab-id", staleTabId),
+  ]);
   const copiesAfterRead = await contentScriptCopies();
   const [busyWait, busyRead] = await Promise.all([
     runSurf("wait.dom", "--stable", "1500", "--tab-id", staleTabId, "--json"),
@@ -1791,6 +1795,7 @@ setInterval(() => {}, 60_000);
   const copiesAfterBusyRead = await contentScriptCopies();
   if (
     !staleRead.includes('link "open"') ||
+    !twinRead.includes('link "open"') ||
     !busyRead.includes('link "open"') ||
     !busyWait ||
     copiesBeforeRead !== "1" ||
@@ -1798,7 +1803,7 @@ setInterval(() => {}, 60_000);
     copiesAfterBusyRead !== "1,1"
   ) {
     throw new Error(
-      `a tab from before the reload was not read with one new script: ${JSON.stringify({ staleRead, busyRead, copiesBeforeRead, copiesAfterRead, copiesAfterBusyRead })}`,
+      `a tab from before the reload was not read with one new script: ${JSON.stringify({ staleRead, twinRead, busyRead, copiesBeforeRead, copiesAfterRead, copiesAfterBusyRead })}`,
     );
   }
 

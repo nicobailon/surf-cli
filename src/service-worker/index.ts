@@ -48,29 +48,36 @@ function getFrameIdForTab(_tabId: number, message?: { frameId?: unknown }): numb
 // A frame whose content script is gone (the extension was reloaded after the page loaded) gets
 // content/index.js again and the message once more. Only "Receiving end does not exist" counts:
 // a live script, even a busy one, has its listener, so its message waits instead of failing. The
-// probe covers a script that loaded since the failure (a page still loading), and the injection
-// goes to the document the probe saw, so a navigation in between can't load a second copy.
+// probe covers a script that loaded since the failure (a page still loading), the injection goes
+// to the document the probe saw, so a navigation in between can't load a second copy, and
+// commands that fail on the same frame at once share one recovery.
+const contentScriptRecoveries = new Map<string, Promise<void>>();
+
 async function sendToContent(tabId: number, message: unknown, options: { frameId?: number } = {}): Promise<any> {
   try {
     return await chrome.tabs.sendMessage(tabId, message, options);
   } catch (err) {
     if (!/Receiving end does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    const frameId = options.frameId ?? 0;
+    const key = `${tabId}:${frameId}`;
+    let recovery = contentScriptRecoveries.get(key);
+    if (!recovery) {
+      recovery = reinjectContentScript(tabId, frameId).finally(() => contentScriptRecoveries.delete(key));
+      contentScriptRecoveries.set(key, recovery);
+    }
     try {
-      const [probe] = await chrome.scripting.executeScript({
-        target: { tabId, frameIds: [options.frameId ?? 0] },
-        func: contentScriptAlive,
-      });
-      if (probe?.result !== true) {
-        await chrome.scripting.executeScript({
-          target: { tabId, documentIds: [probe.documentId] },
-          files: ["content/index.js"],
-        });
-      }
+      await recovery;
     } catch {
       throw err;
     }
     return await chrome.tabs.sendMessage(tabId, message, options);
   }
+}
+
+async function reinjectContentScript(tabId: number, frameId: number): Promise<void> {
+  const [probe] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: contentScriptAlive });
+  if (probe?.result === true) return;
+  await chrome.scripting.executeScript({ target: { tabId, documentIds: [probe.documentId] }, files: ["content/index.js"] });
 }
 
 // Runs in the frame's isolated world; content/index.ts sets the marker.
@@ -2809,7 +2816,7 @@ export async function handleMessage(
         // Try to find frame by name using content script in each frame
         for (const frame of childFrames) {
           try {
-            const result = await sendToContent(tabId, {
+            const result = await chrome.tabs.sendMessage(tabId, {
               type: "GET_FRAME_NAME",
             }, { frameId: frame.frameId });
             if (result?.name === name) {
