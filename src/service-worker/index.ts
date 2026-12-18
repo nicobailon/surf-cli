@@ -45,6 +45,50 @@ function getFrameIdForTab(_tabId: number, message?: { frameId?: unknown }): numb
   return Number.isInteger(frameId) && frameId > 0 ? frameId : 0;
 }
 
+// A frame whose content script is gone (the extension was reloaded after the page loaded) gets
+// content/index.js again and the message once more. Only "Receiving end does not exist" counts:
+// a live script, even a busy one, has its listener, so its message waits instead of failing. The
+// probe covers a script that loaded since the failure (a page still loading), the injection goes
+// to the document the probe saw, so a navigation in between can't load a second copy, and
+// commands that fail on the same frame at once share one recovery.
+const contentScriptRecoveries = new Map<string, Promise<void>>();
+
+async function sendToContent(tabId: number, message: unknown, options: { frameId?: number } = {}): Promise<any> {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message, options);
+  } catch (err) {
+    if (!/Receiving end does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    const frameId = options.frameId ?? 0;
+    const key = `${tabId}:${frameId}`;
+    let recovery = contentScriptRecoveries.get(key);
+    if (!recovery) {
+      recovery = reinjectContentScript(tabId, frameId).finally(() => contentScriptRecoveries.delete(key));
+      contentScriptRecoveries.set(key, recovery);
+    }
+    try {
+      await recovery;
+    } catch {
+      throw err;
+    }
+    return await chrome.tabs.sendMessage(tabId, message, options);
+  }
+}
+
+async function reinjectContentScript(tabId: number, frameId: number): Promise<void> {
+  const [probe] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: contentScriptAlive });
+  if (probe?.result === true) return;
+  await chrome.scripting.executeScript({ target: { tabId, documentIds: [probe.documentId] }, files: ["content/index.js"] });
+}
+
+// Runs in the frame's isolated world; content/index.ts sets the marker.
+function contentScriptAlive(): boolean {
+  try {
+    return (globalThis as any).__surfContentAlive?.() === true;
+  } catch {
+    return false;
+  }
+}
+
 // A closed channel means the document went away mid-command; a PING then would race the next document's content script.
 async function contentScriptError(tabId: number, frameId: number, err: unknown): Promise<string> {
   const reason = err instanceof Error ? err.message : String(err);
@@ -72,7 +116,7 @@ async function clickRef(tabId: number, frameId: number, ref: string, button: str
   const deadline = Date.now() + CLICK_WAIT_MS;
   let target: any;
   while (true) {
-    target = await chrome.tabs.sendMessage(tabId, { type: "CLICK_POINT", ref, expectedIdentity }, { frameId });
+    target = await sendToContent(tabId, { type: "CLICK_POINT", ref, expectedIdentity }, { frameId });
     if (target?.error) {
       const error = label === ref ? target.error : target.error.replace(new RegExp(`\\b${ref}\\b`), label);
       return { error, code: target.code };
@@ -97,7 +141,7 @@ async function clickRef(tabId: number, frameId: number, ref: string, button: str
     : attachFailure ? `Surf could not attach its debugger (${attachFailure.replace(/\.$/, "")})`
     : "";
   if (inPageReason) {
-    const result = await chrome.tabs.sendMessage(tabId, { type: "CLICK_ELEMENT", ref, button, expectedIdentity }, { frameId });
+    const result = await sendToContent(tabId, { type: "CLICK_ELEMENT", ref, button, expectedIdentity }, { frameId });
     if (result.error) return { error: result.error, code: result.code };
     return { success: true, _hint: `Clicked ${label} inside the page, not with the mouse, because ${inPageReason}.` };
   }
@@ -1012,7 +1056,7 @@ async function performLocateAction(
     }
     case "fill": {
       if (!value) return { error: "fill action requires --value" };
-      const result = await chrome.tabs.sendMessage(tabId, {
+      const result = await sendToContent(tabId, {
         type: "FORM_INPUT",
         ref,
         value,
@@ -1020,7 +1064,7 @@ async function performLocateAction(
       return result.error ? result : { success: true, action: "fill", ref, value };
     }
     case "hover": {
-      const coords = await chrome.tabs.sendMessage(tabId, {
+      const coords = await sendToContent(tabId, {
         type: "GET_ELEMENT_COORDINATES",
         ref,
       }, { frameId });
@@ -1029,7 +1073,7 @@ async function performLocateAction(
       return { success: true, action: "hover", ref };
     }
     case "text": {
-      const textResult = await chrome.tabs.sendMessage(tabId, {
+      const textResult = await sendToContent(tabId, {
         type: "GET_ELEMENT_TEXT",
         ref,
       }, { frameId });
@@ -1168,7 +1212,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
 
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
@@ -1225,7 +1269,7 @@ export async function handleMessage(
 
         if (message.annotate && !usedFallback) {
           try {
-            const treeResult = await chrome.tabs.sendMessage(tabId, {
+            const treeResult = await sendToContent(tabId, {
               type: "GET_ELEMENT_BOUNDS_FOR_ANNOTATION",
             }, { frameId: 0 });
 
@@ -1240,7 +1284,7 @@ export async function handleMessage(
         return { ...result, screenshotId };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
     }
@@ -1308,7 +1352,7 @@ export async function handleMessage(
       let clicked = false;
       if (message.ref) {
         try {
-          const result = await chrome.tabs.sendMessage(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: clickTypeFrameId });
+          const result = await sendToContent(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: clickTypeFrameId });
           if (!result.error) clicked = true;
         } catch {}
       }
@@ -1340,7 +1384,7 @@ export async function handleMessage(
       let clicked = false;
       if (message.ref) {
         try {
-          const result = await chrome.tabs.sendMessage(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: clickTypeSubmitFrameId });
+          const result = await sendToContent(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: clickTypeSubmitFrameId });
           if (!result.error) clicked = true;
         } catch {}
       }
@@ -1407,7 +1451,7 @@ export async function handleMessage(
       let clicked = false;
       if (message.ref) {
         try {
-          const result = await chrome.tabs.sendMessage(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: autocompleteFrameId });
+          const result = await sendToContent(tabId, { type: "CLICK_ELEMENT", ref: message.ref, button: "left" }, { frameId: autocompleteFrameId });
           if (!result.error) clicked = true;
         } catch {}
       }
@@ -1481,7 +1525,7 @@ export async function handleMessage(
       if (text === undefined) throw new Error("text required");
 
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SMART_TYPE",
           selector,
           text,
@@ -1545,7 +1589,7 @@ export async function handleMessage(
 
     case "SEMANTIC_LOCAL_COMPARE": {
       if (!tabId) throw new Error("No tabId provided");
-      return await chrome.tabs.sendMessage(tabId, {
+      return await sendToContent(tabId, {
         type: "SEMANTIC_LOCAL_COMPARE",
         ref: message.ref,
         predicate: message.predicate,
@@ -1555,7 +1599,7 @@ export async function handleMessage(
 
     case "SEMANTIC_SCROLL_SCOPE": {
       if (!tabId) throw new Error("No tabId provided");
-      return await chrome.tabs.sendMessage(tabId, {
+      return await sendToContent(tabId, {
         type: "SEMANTIC_SCROLL_SCOPE",
         action: message.action,
         scopeToken: message.scopeToken,
@@ -1568,7 +1612,7 @@ export async function handleMessage(
       const deltaX = message.deltaX || 0;
       const deltaY = message.deltaY || 0;
       if (message.expectedIdentity) {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SEMANTIC_SCROLL",
           deltaX,
           deltaY,
@@ -1624,7 +1668,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       if (!message.url) throw new Error("No url provided");
       if (message.expectedIdentity) {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SEMANTIC_NAVIGATE",
           url: message.url,
           expectedIdentity: message.expectedIdentity,
@@ -1649,13 +1693,13 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const readFrameId = getFrameIdForTab(tabId, message);
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
       let result;
       try {
-        result = await chrome.tabs.sendMessage(tabId, {
+        result = await sendToContent(tabId, {
           type: "GENERATE_ACCESSIBILITY_TREE",
           options: message.options || {},
         }, { frameId: readFrameId });
@@ -1667,7 +1711,7 @@ export async function handleMessage(
         };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
 
@@ -1676,7 +1720,7 @@ export async function handleMessage(
         result = rest;
         try {
           result.semanticObservation.vision = await buildSemanticVision(readFrameId, semanticVisionTargets, (refs) =>
-            chrome.tabs.sendMessage(tabId, { type: "SEMANTIC_VISION_TILES", refs }, { frameId: 0 })
+            sendToContent(tabId, { type: "SEMANTIC_VISION_TILES", refs }, { frameId: 0 })
               .then((response) => response?.tiles));
         } catch (err) {
           // Fail the read rather than silently answering from text alone.
@@ -1687,7 +1731,7 @@ export async function handleMessage(
       // Include visible text content if requested
       if (message.options?.includeText) {
         try {
-          const textResult = await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT" }, { frameId: readFrameId });
+          const textResult = await sendToContent(tabId, { type: "GET_PAGE_TEXT" }, { frameId: readFrameId });
           if (textResult?.text) {
             result.text = textResult.text;
           }
@@ -1718,7 +1762,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "GET_ELEMENT_COORDINATES",
           ref: message.ref,
         }, { frameId });
@@ -1731,7 +1775,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "FORM_INPUT",
           ref: message.ref,
           value: message.value,
@@ -1746,7 +1790,7 @@ export async function handleMessage(
       if (!message.code) throw new Error("No code provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "EVAL_IN_PAGE",
           code: message.code,
         }, { frameId });
@@ -1759,7 +1803,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SCROLL_TO_ELEMENT",
           ref: message.ref,
         }, { frameId });
@@ -1774,7 +1818,7 @@ export async function handleMessage(
       if (position === undefined) throw new Error("position required (\"top\", \"bottom\", or number)");
       const selector = message.selector;
       if (message.expectedIdentity) {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SEMANTIC_SCROLL",
           position,
           expectedIdentity: message.expectedIdentity,
@@ -1782,7 +1826,7 @@ export async function handleMessage(
       }
 
       try {
-        return await chrome.tabs.sendMessage(tabId, {
+        return await sendToContent(tabId, {
           type: "SCROLL_TO_POSITION",
           position,
           selector,
@@ -1883,7 +1927,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        return await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT", ref: message.ref }, { frameId });
+        return await sendToContent(tabId, { type: "GET_PAGE_TEXT", ref: message.ref }, { frameId });
       } catch (err) {
         return { error: await contentScriptError(tabId, frameId, err) };
       }
@@ -1921,7 +1965,7 @@ export async function handleMessage(
       const locateFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "LOCATE_ROLE",
           role: message.role,
           name: message.name,
@@ -1948,7 +1992,7 @@ export async function handleMessage(
       const textFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "LOCATE_TEXT",
           text: message.text,
           exact: message.exact,
@@ -1974,7 +2018,7 @@ export async function handleMessage(
       const labelFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "LOCATE_LABEL",
           label: message.label,
           unique: Boolean(message.action),
@@ -1999,7 +2043,7 @@ export async function handleMessage(
       const stylesFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "GET_ELEMENT_STYLES",
           selector: message.selector,
         }, { frameId: stylesFrameId });
@@ -2017,7 +2061,7 @@ export async function handleMessage(
       const selectFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "SELECT_OPTION",
           selector: message.selector,
           values: message.values,
@@ -2036,7 +2080,7 @@ export async function handleMessage(
     case "HIDE_STATIC_INDICATOR": {
       if (!tabId) throw new Error("No tabId provided");
       try {
-        return await chrome.tabs.sendMessage(tabId, { type: message.type }, { frameId: 0 });
+        return await sendToContent(tabId, { type: message.type }, { frameId: 0 });
       } catch (err) {
         return { error: await contentScriptError(tabId, 0, err) };
       }
@@ -2082,7 +2126,7 @@ export async function handleMessage(
       const { ref, checked } = message;
       const stateOf = (state: { checked: boolean | "mixed" }) => state.checked === "mixed" ? "partly checked" : state.checked ? "checked" : "unchecked";
       try {
-        const before = await chrome.tabs.sendMessage(tabId, { type: "CHECKED_STATE", ref, expectedIdentity: message.expectedIdentity }, { frameId });
+        const before = await sendToContent(tabId, { type: "CHECKED_STATE", ref, expectedIdentity: message.expectedIdentity }, { frameId });
         if (before?.error) return before;
         if (before.checked === checked) return { success: true, _hint: `${ref} was already ${stateOf(before)}; nothing clicked.` };
         if (!checked && before.radio) {
@@ -2098,7 +2142,7 @@ export async function handleMessage(
           const from = state.checked;
           const until = Date.now() + 1000;
           while (true) {
-            state = await chrome.tabs.sendMessage(tabId, { type: "CHECKED_STATE", ref }, { frameId });
+            state = await sendToContent(tabId, { type: "CHECKED_STATE", ref }, { frameId });
             if (state?.error) return state;
             if (state.checked !== from || Date.now() >= until) break;
             await sleep(50);
@@ -2117,7 +2161,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        const coords = await chrome.tabs.sendMessage(tabId, {
+        const coords = await sendToContent(tabId, {
           type: "GET_ELEMENT_COORDINATES",
           ref: message.ref,
         }, { frameId });
@@ -2277,12 +2321,12 @@ export async function handleMessage(
       const waitFrameId = getFrameIdForTab(tabId, message);
 
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "WAIT_FOR_ELEMENT",
           selector: message.selector,
           state: message.state || "visible",
@@ -2297,7 +2341,7 @@ export async function handleMessage(
         };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
     }
@@ -2307,12 +2351,12 @@ export async function handleMessage(
       if (!message.pattern) throw new Error("No URL pattern provided");
 
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "WAIT_FOR_URL",
           pattern: message.pattern,
           timeout: message.timeout || 20000,
@@ -2326,7 +2370,7 @@ export async function handleMessage(
         };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
     }
@@ -2335,12 +2379,12 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
 
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "WAIT_FOR_NETWORK_IDLE",
           timeout: message.timeout || 10000,
         }, { frameId: 0 });
@@ -2353,7 +2397,7 @@ export async function handleMessage(
         };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
     }
@@ -2408,12 +2452,12 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
 
       try {
-        await chrome.tabs.sendMessage(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
+        await sendToContent(tabId, { type: "HIDE_FOR_TOOL_USE" }, { frameId: 0 });
       } catch (e) {}
       await new Promise(resolve => setTimeout(resolve, 50));
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "WAIT_FOR_DOM_STABLE",
           stable: message.stable || 100,
           timeout: message.timeout || 5000,
@@ -2427,7 +2471,7 @@ export async function handleMessage(
         };
       } finally {
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
+          await sendToContent(tabId, { type: "SHOW_AFTER_TOOL_USE" }, { frameId: 0 });
         } catch (e) {}
       }
     }
@@ -2616,7 +2660,7 @@ export async function handleMessage(
     case "FORM_FILL": {
       if (!tabId) throw new Error("No tabId provided");
       if (!message.data) throw new Error("No data provided");
-      const response = await chrome.tabs.sendMessage(tabId, {
+      const response = await sendToContent(tabId, {
         type: "FORM_FILL",
         data: message.data,
         expectedIdentity: message.expectedIdentity,
@@ -2649,7 +2693,7 @@ export async function handleMessage(
       if (!tabId) throw new Error("No tabId provided");
       if (!message.ref) throw new Error("No ref provided");
       if (!message.files || !message.files.length) throw new Error("No files provided");
-      const selectorResult = await chrome.tabs.sendMessage(tabId, {
+      const selectorResult = await sendToContent(tabId, {
         type: "GET_FILE_INPUT_SELECTOR",
         ref: message.ref,
       }, { frameId: getFrameIdForTab(tabId, message) });
@@ -2789,7 +2833,7 @@ export async function handleMessage(
       } else if (selector) {
         // Find frame by selector - ask main frame for iframe element's info
         try {
-          const selectorResult = await chrome.tabs.sendMessage(tabId, {
+          const selectorResult = await sendToContent(tabId, {
             type: "GET_FRAME_BY_SELECTOR",
             selector,
           }, { frameId: 0 });
@@ -3305,13 +3349,13 @@ export async function handleMessage(
 
     case "START_PLAYBOOK_WATCH": {
       if (!tabId) throw new Error("No tabId provided");
-      await chrome.tabs.sendMessage(tabId, { type: "PLAYBOOK_WATCH_START", includeInputValues: message.includeInputValues === true }, { frameId: 0 });
+      await sendToContent(tabId, { type: "PLAYBOOK_WATCH_START", includeInputValues: message.includeInputValues === true }, { frameId: 0 });
       return { success: true };
     }
 
     case "STOP_PLAYBOOK_WATCH": {
       if (!tabId) throw new Error("No tabId provided");
-      await chrome.tabs.sendMessage(tabId, { type: "PLAYBOOK_WATCH_STOP" }, { frameId: 0 }).catch(() => {});
+      await sendToContent(tabId, { type: "PLAYBOOK_WATCH_STOP" }, { frameId: 0 }).catch(() => {});
       return { success: true };
     }
 
@@ -3652,7 +3696,7 @@ export async function handleMessage(
       const frameId = getFrameIdForTab(tabId, message);
 
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "UPLOAD_IMAGE",
           base64: screenshot.base64,
           ref: message.ref,
@@ -3937,7 +3981,7 @@ export async function handleMessage(
       if (!message.term) throw new Error("Search term required");
       const frameId = getFrameIdForTab(tabId, message);
       try {
-        const result = await chrome.tabs.sendMessage(tabId, {
+        const result = await sendToContent(tabId, {
           type: "SEARCH_PAGE",
           term: message.term,
           caseSensitive: message.caseSensitive || false,
@@ -4036,7 +4080,7 @@ export async function handleMessage(
       const label = `selector ${JSON.stringify(selector)}${index ? ` (index ${index})` : ""}`;
       let located: any;
       try {
-        located = await chrome.tabs.sendMessage(tabId, { type: "LOCATE_SELECTOR", selector, index }, { frameId: 0 });
+        located = await sendToContent(tabId, { type: "LOCATE_SELECTOR", selector, index }, { frameId: 0 });
       } catch {
         located = undefined;
       }
@@ -4736,7 +4780,7 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
   const frameId = getFrameIdForTab(tabId, msg);
   const capMs: number = msg.pageChanges.settleMs;
   const token = crypto.randomUUID();
-  const send = (message: object) => chrome.tabs.sendMessage(tabId, message, { frameId });
+  const send = (message: object) => sendToContent(tabId, message, { frameId });
   const release = () => send({ type: "END_PAGE_CHANGES", token, capMs: 0 }).catch(() => {});
   const beginRequest = send({ type: "BEGIN_PAGE_CHANGES", token });
   const startedAt = Date.now();
