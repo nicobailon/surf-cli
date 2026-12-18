@@ -91,6 +91,19 @@ describe("mapToolToMessage", () => {
       expect(msg.url).toBe("https://example.com");
     });
 
+    it("passes tab.new urls only as a list, which the site checks read", () => {
+      const listed = helpers.mapToolToMessage("tab.new", { urls: ["https://a.test/"] });
+      expect(listed.urls).toEqual(["https://a.test/"]);
+      // The extension loops over urls.length, so an object with a length would open its values.
+      const crafted = helpers.mapToolToMessage("tab.new", {
+        urls: { 0: "https://evil.test/", length: 1 },
+      });
+      expect(crafted.urls).toBeUndefined();
+      expect(
+        helpers.mapToolToMessage("smoke", { urls: { 0: "https://evil.test/", length: 1 } }).urls,
+      ).toEqual([]);
+    });
+
     it("uses the resolved target for a no-ID tab.close", () => {
       expect(helpers.mapToolToMessage("tab.close", {}, 42)).toEqual({
         type: "CLOSE_TAB",

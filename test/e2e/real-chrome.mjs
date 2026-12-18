@@ -1970,12 +1970,26 @@ setInterval(() => {}, 60_000);
     tabList: await remoteSurf(fullCredential, "tab.list", "--json"),
   };
   const tabsAfterScoped = JSON.parse(await runSurf("tab.list", "--json"));
+  // One command that takes the tab off the site with js, then acts again: the last step is refused.
+  scoped.batchLeaves = await remoteSurf(
+    scopedCredential,
+    "batch",
+    "--tab-id",
+    scopedTabId,
+    "--actions",
+    JSON.stringify([
+      { type: "js", code: `location.href = ${JSON.stringify(`${baseUrl}/list`)}` },
+      { type: "wait", ms: 2000 },
+      { type: "js", code: "document.title" },
+    ]),
+  );
   const scopedSites = "this client's sites (localhost)";
   const scopedExpected = {
     goOther: `Error: 127.0.0.1 is not one of ${scopedSites}`,
     newOther: `Error: 127.0.0.1 is not one of ${scopedSites}`,
     readOther: `Error: The tab is on 127.0.0.1, which is not one of ${scopedSites}`,
     tabList: "Error: tab.list isn't allowed for a client limited to sites (localhost)",
+    batchLeaves: `The tab is on 127.0.0.1, which is not one of ${scopedSites}`,
   };
   const scopedProof = { scopedAuthorize, fullAuthorize, scoped, full, tabsAfterScoped };
   if (

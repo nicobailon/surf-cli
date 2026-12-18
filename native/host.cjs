@@ -630,12 +630,32 @@ async function refuseSiteTab(request, tabId, { windowId, strictTarget } = {}, ex
   refuseSiteUrls(request, [tab?.url], excluded, { tab: true });
 }
 
+// Messages a site-scoped client's commands send that act on no tab: they open a URL (checked as
+// one) or find the tab a command targets.
+const NO_TAB_MESSAGES = new Set([
+  "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL", "SMOKE_TEST",
+  "TARGET_RESOLVE", "TARGET_INSPECT",
+]);
+
+// A site-scoped client's messages are each checked as they go to the extension, so a batch, a
+// workflow step or a command that waited its turn sees the tab as it is then.
+function siteCheckedFor(request, message, cleanup = false) {
+  return siteChecked(message) || (Boolean(clientSites(request)) && !cleanup);
+}
+
 async function refuseSite(request, message) {
-  if (!siteChecked(message)) return;
+  const sites = clientSites(request);
+  if (!siteChecked(message) && !sites) return;
   const excluded = readExcludedSites();
-  if (excluded.length === 0 && !clientSites(request)) return;
+  if (excluded.length === 0 && !sites) return;
+  if (sites && Number.isInteger(message.frameId) && message.frameId > 0) {
+    // Only the tab's own URL is checked, so a frame (which may be another site) is not used.
+    throw scopedToolError(request?.tool, sites);
+  }
   if (SITE_URL_MESSAGES.has(message.type)) {
     refuseSiteUrls(request, [message.url, ...(Array.isArray(message.urls) ? message.urls : [])], excluded);
+    if (!sites || NO_TAB_MESSAGES.has(message.type)) return;
+  } else if (NO_TAB_MESSAGES.has(message.type)) {
     return;
   }
   await refuseSiteTab(request, message.tabId, message, excluded);
@@ -645,23 +665,28 @@ async function refuseSite(request, message) {
 // session (its URL is checked like any other) and wait. Everything that reads or changes the
 // browser beyond one tab (tab.list, windows, history, bookmarks, the AI commands) is refused.
 const SCOPED_CLIENT_TOOLS = new Set(["tab.new", "new_tab", "tabs_create", "window.new", "session.new", "wait"]);
-const SCOPED_CLIENT_REFUSED = new Set(["bookmark.add", "bookmark.remove"]);
+// Tab commands a site-scoped client may not run: they change the browser beyond the tab, send the
+// page elsewhere (ai), or pick a frame, which may be another site.
+const SCOPED_CLIENT_REFUSED = new Set(["bookmark.add", "bookmark.remove", "ai", "frame.switch", "frame.js"]);
 
-/** Throws site_not_allowed when a site-scoped client asks for a command outside its sites. */
-function refuseOutOfScopeTool(request) {
+function scopedToolError(tool, sites) {
+  return surfError("site_not_allowed", `${tool} isn't allowed for a client limited to sites (${sites.join(", ")})`);
+}
+
+/**
+ * Throws site_not_allowed when a site-scoped client asks for a command, or a batch or workflow
+ * step, that it may not run. The tab and URLs each message touches are checked as it is sent.
+ */
+function refuseScopedTool(request, tool = request.tool, args = request.args) {
   const sites = clientSites(request);
-  if (!sites) return;
-  const { scope, targetUse } = request.classification || {};
-  if (targetUse === "default-tab" && scope !== "provider" && !SCOPED_CLIENT_REFUSED.has(request.tool)) {
-    refuseSiteUrls(request, [request.target?.url], [], { tab: true });
-    return;
-  }
-  if (SCOPED_CLIENT_TOOLS.has(request.tool)) return;
-  throw surfError("site_not_allowed", `${request.tool} isn't allowed for a client limited to sites (${sites.join(", ")})`);
+  if (!sites || SCOPED_CLIENT_TOOLS.has(tool)) return;
+  const { scope, targetUse } = classifyTool(tool, args || {});
+  if (targetUse === "default-tab" && scope !== "provider" && !SCOPED_CLIENT_REFUSED.has(tool)) return;
+  throw scopedToolError(tool, sites);
 }
 
 function requestCallExtension(request, tool, message, timeoutMs = 30000, cleanup = false) {
-  if (siteChecked(message)) {
+  if (siteCheckedFor(request, message, cleanup || tool === "close_tab")) {
     return refuseSite(request, message).then(() => sendExtensionRequest(request, tool, message, timeoutMs, cleanup));
   }
   return sendExtensionRequest(request, tool, message, timeoutMs, cleanup);
@@ -1619,6 +1644,7 @@ async function handleNamedTabCommand(tool, args, request) {
 }
 
 async function executeMappedHostTool(request, tool, args, tabId) {
+  refuseScopedTool(request, tool, args);
   if (tool === "network.wait" || tool === "network.replay" || tool === "collect") {
     return { output: await runHarvestTool(tool, args || {}, { tabId }, request) };
   }
@@ -3048,7 +3074,7 @@ function handleToolRequest(msg, socket, requestContext = requestStorage.getStore
   // Include windowId for tab resolution scoping
   const finalMsg = { ...extensionMsg, id };
   if (windowId) finalMsg.windowId = windowId;
-  if (siteChecked(finalMsg)) {
+  if (siteCheckedFor(requestContext, finalMsg)) {
     refuseSite(requestContext, finalMsg)
       .then(() => writeMessage(finalMsg))
       .catch((error) => {
@@ -3081,6 +3107,12 @@ function executeBatch(actions, tabId, socket, originalId, requestContext = reque
     const action = actions[currentIndex];
     const toolName = mapBatchActionToTool(action);
     const toolArgs = mapBatchActionToArgs(action);
+    try {
+      refuseScopedTool(requestContext, toolName, toolArgs);
+    } catch (error) {
+      sendToolResponse(socket, originalId, null, error);
+      return;
+    }
     
     const extensionMsg = mapToolToMessage(toolName, toolArgs, tabId);
     if (requestContext.target?.strict && extensionMsg) extensionMsg.strictTarget = true;
@@ -3593,6 +3625,10 @@ const handleClient = (socket) => {
     // strictTarget makes an extension too old to know RELOAD_EXTENSION fail at once, without
     // opening a tab to run it in.
     if (msg.type === "reload_extension_request") {
+      if (context.sites) {
+        await sendSocket(socket, { type: "reload_extension_response", ok: false, error: scopedToolError("reload_extension", context.sites).message });
+        return;
+      }
       const reply = await requestCallExtension(null, "reload_extension", { type: "RELOAD_EXTENSION", strictTarget: true }, 5000, true)
         .catch((error) => ({ error: error.message }));
       await sendSocket(socket, { type: "reload_extension_response", ok: !reply.error, error: reply.error });
@@ -3622,7 +3658,7 @@ const handleClient = (socket) => {
         throwIfAborted(request.signal, "Request cancelled");
         await prepareToolRequest(msg, request);
         throwIfAborted(request.signal, "Request cancelled");
-        refuseOutOfScopeTool(request);
+        refuseScopedTool(request);
         requestStorage.run(request, () => handleToolRequest(msg, socket, request));
       } catch (e) {
         await discardRequestTransfers(msg, transferState);
@@ -3645,8 +3681,7 @@ const handleClient = (socket) => {
       log(`Handling stream_request: ${msg.streamType}`);
       try {
         const target = await resolveStreamRequest(msg);
-        const streamRequest = { tool: "network", signal: new AbortController().signal, context };
-        if (clientSites(streamRequest)) refuseSiteUrls(streamRequest, [target.url], [], { tab: true });
+        const streamRequest = { tool: msg.streamType === "STREAM_CONSOLE" ? "console" : "network", signal: new AbortController().signal, context };
         await refuseSite(streamRequest, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
         handleStreamRequest(msg, socket, target);
       } catch (error) {
