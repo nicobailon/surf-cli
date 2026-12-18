@@ -1884,6 +1884,35 @@ setInterval(() => {}, 60_000);
     );
   }
 
+  // Excluded sites: Chrome resolves localhost and its subdomains to this machine, so localhost
+  // stands in for a bank. A tab already on it can't be captured; going there or to a subdomain is
+  // refused; 127.0.0.1, the same server under another name, still opens; unexclude allows it again.
+  const port = new URL(baseUrl).port;
+  const excludedTabId = String(tabIdFromOutput(await runSurf("tab.new", `http://localhost:${port}/fixture`)));
+  const excludeOut = await runSurf("config", "exclude", "localhost");
+  const excludeRefusal = "localhost is excluded (surf config exclude); surf config unexclude localhost allows it";
+  const excludedGo = await runSurfExpectingFailure("go", `http://localhost:${port}/list`, "--tab-id", excludedTabId, "--no-screenshot");
+  const excludedNew = await runSurfExpectingFailure("tab.new", `http://app.localhost:${port}/fixture`);
+  const excludedNetwork = await runSurfExpectingFailure("network", "--last", "5", "--tab-id", excludedTabId);
+  const excludedUse = await runSurfExpectingFailure("use", "page", "read", "--tab-id", excludedTabId);
+  const tabsWhileExcluded = JSON.parse(await runSurf("tab.list", "--json"));
+  await runSurf("go", `${baseUrl}/list`, "--tab-id", excludedTabId, "--no-screenshot", "--json");
+  const unexcludeOut = await runSurf("config", "unexclude", "localhost");
+  await runSurf("go", `http://localhost:${port}/fixture`, "--tab-id", excludedTabId, "--no-screenshot", "--json");
+  const excludedTabUrl = JSON.parse(await runSurf("tab.list", "--json")).find((tab) => String(tab.id) === excludedTabId)?.url;
+  await runSurf("tab.close", "--id", excludedTabId, "--json");
+  if (
+    excludeOut !== "Excluded localhost and its subdomains\n" ||
+    ![excludedGo, excludedNew, excludedNetwork, excludedUse].every((refused) => refused.stderr.includes(`Error: ${excludeRefusal}`)) ||
+    tabsWhileExcluded.some((tab) => tab.url.includes("app.localhost") || tab.url.endsWith(`localhost:${port}/list`)) ||
+    unexcludeOut !== "Allowed localhost\n" ||
+    excludedTabUrl !== `http://localhost:${port}/fixture`
+  ) {
+    throw new Error(
+      `excluded sites were not refused as expected: ${JSON.stringify({ excludeOut, excludedGo, excludedNew, excludedNetwork, excludedUse, tabsWhileExcluded, unexcludeOut, excludedTabUrl })}`,
+    );
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -1897,6 +1926,7 @@ setInterval(() => {}, 60_000);
         pageChanges: { noopLatency },
         upload: { viaButton: "resume.txt", viaInput: "cover.txt", noChooserMs },
         harvest: { replay: replayed.value.length, drive: driven.value.length, collect: collected.length },
+        excludedSites: { refused: ["go", "tab.new", "network", "use"], excludeRefusal },
         screenshotBytes: png.length,
         serviceWorker: workerTarget.url(),
       },

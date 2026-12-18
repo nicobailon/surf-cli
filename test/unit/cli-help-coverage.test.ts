@@ -252,3 +252,76 @@ describe("hook, use and an op's inputs in help", () => {
     ]);
   });
 });
+
+describe("surf config exclude", () => {
+  const home = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surf-exclude-"));
+    fs.writeFileSync(path.join(dir, "surf.json"), JSON.stringify({ settleMs: 500 }));
+    return dir;
+  };
+  const saved = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, "surf.json"), "utf8"));
+
+  it("adds a host to ~/surf.json, keeping the file's other keys, and lists it", () => {
+    const dir = home();
+    expect(surfIn(dir, "config", "exclude")).toMatchObject({
+      code: 0,
+      stdout: "No sites excluded\n",
+    });
+    expect(surfIn(dir, "config", "exclude", "https://MyBank.com/login")).toMatchObject({
+      code: 0,
+      stdout: "Excluded mybank.com and its subdomains\n",
+    });
+    expect(saved(dir)).toEqual({ settleMs: 500, exclude: ["mybank.com"] });
+    expect(surfIn(dir, "config", "exclude", "app.mybank.com").stdout).toBe(
+      "app.mybank.com is already excluded, under mybank.com\n",
+    );
+    // A label boundary: notmybank.com is another site.
+    expect(surfIn(dir, "config", "exclude", "notmybank.com").stdout).toBe(
+      "Excluded notmybank.com and its subdomains\n",
+    );
+    expect(surfIn(dir, "config", "exclude").stdout).toBe("mybank.com\nnotmybank.com\n");
+  });
+
+  it("removes a host, says when one isn't excluded, and drops the key when the list empties", () => {
+    const dir = home();
+    surfIn(dir, "config", "exclude", "mybank.com");
+    expect(surfIn(dir, "config", "unexclude", "app.mybank.com").stdout).toBe(
+      "app.mybank.com isn't excluded itself; it falls under mybank.com: surf config unexclude mybank.com\n",
+    );
+    expect(surfIn(dir, "config", "unexclude", "mybank.com").stdout).toBe("Allowed mybank.com\n");
+    expect(saved(dir)).toEqual({ settleMs: 500 });
+    expect(surfIn(dir, "config", "unexclude", "mybank.com").stdout).toBe(
+      "mybank.com isn't excluded\n",
+    );
+  });
+
+  it("writes through a symlinked ~/surf.json instead of replacing the link", () => {
+    const dir = home();
+    const real = path.join(dir, "dotfiles-surf.json");
+    fs.renameSync(path.join(dir, "surf.json"), real);
+    fs.symlinkSync(real, path.join(dir, "surf.json"));
+    expect(surfIn(dir, "config", "exclude", "mybank.com").code).toBe(0);
+    expect(fs.lstatSync(path.join(dir, "surf.json")).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(real, "utf8"))).toEqual({
+      settleMs: 500,
+      exclude: ["mybank.com"],
+    });
+  });
+
+  it("refuses what isn't a host name and a surf.json it can't read", () => {
+    const dir = home();
+    expect(surfIn(dir, "config", "exclude", "my bank")).toMatchObject({
+      code: 1,
+      stderr: "Error: my bank isn't a host name, such as mybank.com\n",
+    });
+    expect(surfIn(dir, "config", "unexclude")).toMatchObject({
+      code: 1,
+      stderr: "Error: name a site: surf config unexclude <host>\n",
+    });
+    fs.writeFileSync(path.join(dir, "surf.json"), "{ nope");
+    const broken = surfIn(dir, "config", "exclude", "mybank.com");
+    expect(broken.code).toBe(1);
+    expect(broken.stderr).toMatch(/isn't valid JSON/);
+    expect(fs.readFileSync(path.join(dir, "surf.json"), "utf8")).toBe("{ nope");
+  });
+});

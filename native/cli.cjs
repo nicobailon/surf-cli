@@ -7,7 +7,8 @@ for (const stream of [process.stdout, process.stderr]) {
 const fs = require("fs");
 const path = require("path");
 const { execFileSync, execSync } = require("child_process");
-const { loadConfig, getConfigPath, createStarterConfig, STARTER_CONFIG } = require("./config.cjs");
+const { loadConfig, getConfigPath, createStarterConfig, STARTER_CONFIG, readExcludedSites, writeExcludedSites } = require("./config.cjs");
+const { normalizeSiteHost, hostMatches } = require("./site-match.cjs");
 const networkFormatters = require("./formatters/network.cjs");
 const { formatPageChanges } = require("./formatters/page-changes.cjs");
 const {
@@ -1809,10 +1810,15 @@ const TOOLS = {
         examples: [{ cmd: "update", desc: "Update and print the versions before and after" }],
       },
       config: {
-        desc: "Print the surf.json config in use",
+        desc: "Print the surf.json config in use, or exclude sites surf must not open",
         args: [],
         opts: { init: "Create a starter surf.json", path: "Print the config file path" },
-        examples: [{ cmd: "config --init", desc: "Create a starter config" }],
+        examples: [
+          { cmd: "config --init", desc: "Create a starter config" },
+          { cmd: "config exclude mybank.com", desc: "Refuse go, tab.new, network capture, hook and use on mybank.com and its subdomains" },
+          { cmd: "config unexclude mybank.com", desc: "Allow mybank.com again" },
+          { cmd: "config exclude", desc: "List the excluded sites (kept in ~/surf.json)" },
+        ],
       },
       server: { desc: "Start the MCP server (stdio) for Claude Desktop/Cursor", args: [] },
       "extension-path": { desc: "Print the path of the unpacked extension (dist/) to load in the browser", args: [] },
@@ -2685,6 +2691,46 @@ if (TOOLS[args[0]] && args.length === 1) {
     showGroupHelp(args[0]);
     process.exit(0);
   }
+}
+
+if (args[0] === "config" && (args[1] === "exclude" || args[1] === "unexclude")) {
+  const [, action, ...rest] = args;
+  const hosts = rest.filter((arg) => !arg.startsWith("--"));
+  try {
+    const current = readExcludedSites();
+    if (hosts.length === 0) {
+      if (action === "unexclude") throw new Error("name a site: surf config unexclude <host>");
+      console.log(current.length > 0 ? current.join("\n") : "No sites excluded");
+      process.exit(0);
+    }
+    const named = hosts.map((host) => {
+      const normalized = normalizeSiteHost(host);
+      if (!normalized) throw new Error(`${host} isn't a host name, such as mybank.com`);
+      return normalized;
+    });
+    let next = current;
+    for (const host of named) {
+      if (action === "exclude") {
+        const covering = next.find((item) => hostMatches(host, item));
+        if (covering) console.log(covering === host ? `${host} is already excluded` : `${host} is already excluded, under ${covering}`);
+        else {
+          next = [...next, host];
+          console.log(`Excluded ${host} and its subdomains`);
+        }
+      } else if (next.includes(host)) {
+        next = next.filter((item) => item !== host);
+        console.log(`Allowed ${host}`);
+      } else {
+        const covering = next.find((item) => hostMatches(host, item));
+        console.log(covering ? `${host} isn't excluded itself; it falls under ${covering}: surf config unexclude ${covering}` : `${host} isn't excluded`);
+      }
+    }
+    if (next !== current) writeExcludedSites(next);
+  } catch (error) {
+    console.error(`Error: ${error.message}`);
+    process.exit(1);
+  }
+  process.exit(0);
 }
 
 if (args[0] === "config") {

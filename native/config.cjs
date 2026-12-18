@@ -99,10 +99,66 @@ function clearCache() {
   cachedConfigPath = null;
 }
 
+// Excluded sites live in ~/surf.json under "exclude", whatever the folder: the host reads that
+// one file on each check, so a change applies at once, from any folder and any client.
+function homeConfigPath() {
+  return path.join(os.homedir(), CONFIG_NAME);
+}
+
+function readHomeConfig() {
+  const configPath = homeConfigPath();
+  let content;
+  try {
+    content = fs.readFileSync(configPath, "utf-8");
+  } catch (err) {
+    if (err.code === "ENOENT") return {};
+    throw new Error(`${configPath} can't be read (${err.message}); fix it so surf can check excluded sites`);
+  }
+  let config;
+  try {
+    config = JSON.parse(content);
+  } catch (err) {
+    throw new Error(`${configPath} isn't valid JSON (${err.message}); fix it so surf can check excluded sites`);
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error(`${configPath} isn't a JSON object; fix it so surf can check excluded sites`);
+  }
+  return config;
+}
+
+/** The excluded hosts, normalized. Throws when ~/surf.json can't be read, so callers fail closed. */
+function readExcludedSites() {
+  const { normalizeSiteHost } = require("./site-match.cjs");
+  const list = readHomeConfig().exclude;
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new Error(`"exclude" in ${homeConfigPath()} must be a list of host names`);
+  return [...new Set(list.map(normalizeSiteHost).filter(Boolean))];
+}
+
+/** Writes the exclude list to ~/surf.json, keeping its other keys. */
+function writeExcludedSites(hosts) {
+  // A symlinked ~/surf.json (managed dotfiles) is written through, not replaced.
+  let configPath = homeConfigPath();
+  try { configPath = fs.realpathSync(configPath); } catch {}
+  const config = readHomeConfig();
+  if (hosts.length > 0) config.exclude = hosts;
+  else delete config.exclude;
+  const temp = `${configPath}.${process.pid}.tmp`;
+  let mode = 0o644;
+  try { mode = fs.statSync(configPath).mode & 0o777; } catch {}
+  fs.writeFileSync(temp, JSON.stringify(config, null, 2) + "\n", { mode });
+  fs.renameSync(temp, configPath);
+  clearCache();
+  return configPath;
+}
+
 module.exports = {
   loadConfig,
   getConfigPath,
   createStarterConfig,
   clearCache,
+  homeConfigPath,
+  readExcludedSites,
+  writeExcludedSites,
   STARTER_CONFIG,
 };
