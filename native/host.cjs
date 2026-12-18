@@ -80,6 +80,8 @@ const { applySocketPermissions, resolveSocketPermissions } = require("./socket-p
 const HOST_VERSION = process.env.SURF_TEST_HOST_VERSION || require("../package.json").version;
 const { classifyTool } = require("./tool-scope.cjs");
 const { fromExtensionError, surfError } = require("./surf-error.cjs");
+const { readExcludedSites } = require("./config.cjs");
+const { matchSite } = require("./site-match.cjs");
 const {
   DEFAULT_VIDEO_FPS,
   VideoRecorder,
@@ -570,7 +572,60 @@ function sendOwnedExtensionMessage(request, message) {
   writeMessage(message);
 }
 
+// Excluded sites (surf config exclude): the host refuses the extension messages that open one, read
+// its cookies for a direct request, or capture the network of a tab on one. Each check reads
+// ~/surf.json, so a change applies at once; a file that can't be read refuses (fails closed).
+const SITE_URL_MESSAGES = new Set(["EXECUTE_NAVIGATE", "NEW_TAB", "GET_DIRECT_REQUEST_CONTEXT"]);
+const SITE_CAPTURE_MESSAGES = new Set(["START_NETWORK_CAPTURE", "READ_NETWORK_REQUESTS", "EXPORT_NETWORK_REQUESTS", "GET_NETWORK_ENTRIES", "STREAM_NETWORK"]);
+
+function siteChecked(message) {
+  return SITE_URL_MESSAGES.has(message?.type) || SITE_CAPTURE_MESSAGES.has(message?.type);
+}
+
+function siteExcludedError(host) {
+  return surfError("site_excluded", `${host} is excluded (surf config exclude); surf config unexclude ${host} allows it`);
+}
+
+/** Throws site_excluded when one of the URLs falls under an excluded site. */
+function refuseExcludedUrls(urls, sites = readExcludedSites()) {
+  for (const url of urls) {
+    const host = matchSite(url, sites);
+    if (host) throw siteExcludedError(host);
+  }
+}
+
+// Throws site_excluded when the tab (resolved by the extension as for the message it guards) is on
+// an excluded site.
+async function refuseExcludedTab(request, tabId, { windowId, strictTarget } = {}, sites = readExcludedSites()) {
+  if (sites.length === 0) return;
+  const tab = await sendExtensionRequest(request, "site_check", {
+    type: "GET_PLAYBOOK_RECORD_CONTEXT",
+    tabId,
+    ...(windowId === undefined ? {} : { windowId }),
+    ...(strictTarget ? { strictTarget: true } : {}),
+  }, 10000);
+  refuseExcludedUrls([tab?.url], sites);
+}
+
+async function refuseExcludedSite(request, message) {
+  if (!siteChecked(message)) return;
+  const sites = readExcludedSites();
+  if (sites.length === 0) return;
+  if (SITE_URL_MESSAGES.has(message.type)) {
+    refuseExcludedUrls([message.url, ...(Array.isArray(message.urls) ? message.urls : [])], sites);
+    return;
+  }
+  await refuseExcludedTab(request, message.tabId, message, sites);
+}
+
 function requestCallExtension(request, tool, message, timeoutMs = 30000, cleanup = false) {
+  if (siteChecked(message)) {
+    return refuseExcludedSite(request, message).then(() => sendExtensionRequest(request, tool, message, timeoutMs, cleanup));
+  }
+  return sendExtensionRequest(request, tool, message, timeoutMs, cleanup);
+}
+
+function sendExtensionRequest(request, tool, message, timeoutMs = 30000, cleanup = false) {
   cleanup = cleanup || tool === "close_tab";
   if (request?.hardBoundary) throwIfAborted(request.signal, "Request timed out");
   if (!cleanup) throwIfAborted(request?.signal, "Request cancelled");
@@ -1579,6 +1634,13 @@ async function runHostPlaybook(msg, request) {
   if (params.dryRun && !op.request && !op.open) throw new Error(`--dry-run shows ops with request or open; ${playbook.id} ${op.id} has ${op.chain ? "a chain" : "a run list"}`);
   const { args: runArgs, url, pages } = stepInputs(playbook, op, params.args || {});
   if (params.dryRun) return dryRunOp({ playbook, op, args: runArgs, url });
+  // An op on an excluded site is refused before anything is sent; its tab steps, direct cookie
+  // reads and captures are each refused again where they reach the extension.
+  const targets = op.chain ? op.chain.map((step) => playbook.ops.get(step.op)).filter(Boolean) : [op];
+  const opUrls = [url, ...targets.flatMap((target) => [...(target.origins || []), target.request?.url, target.open])].filter(Boolean);
+  refuseExcludedUrls(opUrls);
+  // An op without a site (surf use page read) runs on the tab as it is: check the tab's site.
+  if (opUrls.length === 0) await refuseExcludedTab(request, request.target?.tabId ?? msg.tabId);
   // Before anything is sent: a write, or a chain with a write step, needs --write. The refusal
   // names the method and URL as the op writes them, so no input value is printed.
   const unsent = (op.chain ? op.chain.map((step) => playbook.ops.get(step.op)) : [op]).find((target) => target?.effect === "write" && target.safety.authorization === "explicit");
@@ -1674,6 +1736,8 @@ async function runHook(msg, request) {
   if (activeRecords().some((record) => record.tabId === tabId)) {
     throw new Error("a playbook record is open on this tab; stop it (surf pb record stop) before running surf hook");
   }
+  // Refused before capture starts on the tab; the hook's navigation would be refused too.
+  refuseExcludedUrls([params.url]);
   const context = pipelineContext(request, tabId);
   const capture = await captureHook({ url: params.url, steps: params.steps || [], tabId, ...context });
   const source = { url: params.template, goal: params.goal, ...(params.do ? { do: params.do } : {}), ...(params.match === undefined ? {} : { match: params.match }) };
@@ -2942,6 +3006,15 @@ function handleToolRequest(msg, socket, requestContext = requestStorage.getStore
   // Include windowId for tab resolution scoping
   const finalMsg = { ...extensionMsg, id };
   if (windowId) finalMsg.windowId = windowId;
+  if (siteChecked(finalMsg)) {
+    refuseExcludedSite(requestContext, finalMsg)
+      .then(() => writeMessage(finalMsg))
+      .catch((error) => {
+        pendingToolRequests.delete(id);
+        sendToolResponse(socket, originalId, null, error);
+      });
+    return;
+  }
   writeMessage(finalMsg);
 }
 
@@ -3527,6 +3600,7 @@ const handleClient = (socket) => {
       log(`Handling stream_request: ${msg.streamType}`);
       try {
         const target = await resolveStreamRequest(msg);
+        await refuseExcludedSite({ tool: "network", signal: new AbortController().signal }, { type: msg.streamType, tabId: target.tabId, strictTarget: target.strict === true });
         handleStreamRequest(msg, socket, target);
       } catch (error) {
         sessionManager.stopStream(context);

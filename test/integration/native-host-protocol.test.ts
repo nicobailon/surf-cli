@@ -868,6 +868,111 @@ describe("native host protocol integration", () => {
     });
   });
 
+  describe("excluded sites", () => {
+    const refusal =
+      "mybank.com is excluded (surf config exclude); surf config unexclude mybank.com allows it";
+    // A HOME whose ~/surf.json holds `config`, for the host and the CLI alike.
+    const homeWith = (config: string) => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "surf-host-exclude-"));
+      tempDirs.push(home);
+      fs.writeFileSync(path.join(home, "surf.json"), config);
+      return { HOME: home, USERPROFILE: home };
+    };
+    const excluding = () => homeWith(JSON.stringify({ exclude: ["mybank.com"] }));
+    const answer = async (host: HostHarness, type: string, reply: NativeMessage = {}) => {
+      const message = await host.waitForMessage((item) => item.type === type, type);
+      host.send({ id: message.id, ...reply });
+      return message;
+    };
+
+    it.each([
+      [["go", "https://app.mybank.com/login"], "EXECUTE_NAVIGATE"],
+      [["go", "MYBANK.COM"], "EXECUTE_NAVIGATE"],
+      [["tab.new", "https://mybank.com/"], "NEW_TAB"],
+    ])("refuses surf %j before it reaches the browser", async (args, type) => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const result = await runCli(args, host.socketPath, env);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Error: ${refusal}`);
+      await host.expectNoMessage((message) => message.type === type, type);
+    });
+
+    it("opens a site that only ends in an excluded name: notmybank.com isn't mybank.com", async () => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const cli = runCli(["go", "https://notmybank.com/"], host.socketPath, env);
+      const navigate = await answer(host, "EXECUTE_NAVIGATE", { success: true });
+      expect(navigate.url).toBe("https://notmybank.com/");
+      await cli;
+    });
+
+    it("refuses network capture on a tab that is on an excluded site, and allows it elsewhere", async () => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const refused = runCli(["network", "--last", "5"], host.socketPath, env);
+      await answer(host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://login.mybank.com/home" });
+      const result = await refused;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Error: ${refusal}`);
+      await host.expectNoMessage((message) => message.type === "READ_NETWORK_REQUESTS", "capture");
+
+      const allowed = runCli(["network", "--last", "5"], host.socketPath, env);
+      await answer(host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://notmybank.com/" });
+      await answer(host, "READ_NETWORK_REQUESTS", { requests: [] });
+      expect((await allowed).code).toBe(0);
+    });
+
+    it("refuses surf hook on an excluded site before capture starts", async () => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const result = await runCli(
+        ["hook", "https://mybank.com/api/accounts", "--goal", "accounts"],
+        host.socketPath,
+        env,
+      );
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(refusal);
+      await host.expectNoMessage((message) => message.type !== "HOST_READY", "a capture step");
+    });
+
+    it("refuses surf use on an excluded site before any step", async () => {
+      const env = homeWith(JSON.stringify({ exclude: ["x.com"] }));
+      const host = await startHostHarness(env);
+      const result = await runCli(
+        ["use", "x", "thread", "--url", "https://x.com/a/status/1"],
+        host.socketPath,
+        env,
+      );
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        "Error: x.com is excluded (surf config exclude); surf config unexclude x.com allows it",
+      );
+      await host.expectNoMessage((message) => message.type !== "HOST_READY", "an op step");
+    });
+
+    it("refuses surf use page read when the tab is on an excluded site", async () => {
+      const env = excluding();
+      const host = await startHostHarness(env);
+      const cli = runCli(["use", "page", "read"], host.socketPath, env);
+      await answer(host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://mybank.com/statements" });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Error: ${refusal}`);
+    });
+
+    it("fails closed when ~/surf.json can't be read", async () => {
+      const env = homeWith("{ not json");
+      const host = await startHostHarness(env);
+      const result = await runCli(["go", "https://example.test/"], host.socketPath, env);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toMatch(
+        /surf\.json isn't valid JSON .*fix it so surf can check excluded sites/,
+      );
+      await host.expectNoMessage((message) => message.type === "EXECUTE_NAVIGATE", "navigate");
+    });
+  });
+
   it("refuses a surf use input the op doesn't define, naming the op's inputs", async () => {
     const host = await startHostHarness();
     const result = await runCli(
