@@ -48,16 +48,24 @@ function getFrameIdForTab(_tabId: number, message?: { frameId?: unknown }): numb
 // A frame whose content script is gone (the extension was reloaded after the page loaded) gets
 // content/index.js again and the message once more. Only "Receiving end does not exist" counts:
 // a live script, even a busy one, has its listener, so its message waits instead of failing. The
-// probe covers a script that loaded since the failure (a page still loading), so none runs twice.
+// probe covers a script that loaded since the failure (a page still loading), and the injection
+// goes to the document the probe saw, so a navigation in between can't load a second copy.
 async function sendToContent(tabId: number, message: unknown, options: { frameId?: number } = {}): Promise<any> {
   try {
     return await chrome.tabs.sendMessage(tabId, message, options);
   } catch (err) {
     if (!/Receiving end does not exist/i.test(err instanceof Error ? err.message : String(err))) throw err;
     try {
-      const target = { tabId, frameIds: [options.frameId ?? 0] };
-      const [probe] = await chrome.scripting.executeScript({ target, func: contentScriptAlive });
-      if (probe?.result !== true) await chrome.scripting.executeScript({ target, files: ["content/index.js"] });
+      const [probe] = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [options.frameId ?? 0] },
+        func: contentScriptAlive,
+      });
+      if (probe?.result !== true) {
+        await chrome.scripting.executeScript({
+          target: { tabId, documentIds: [probe.documentId] },
+          files: ["content/index.js"],
+        });
+      }
     } catch {
       throw err;
     }

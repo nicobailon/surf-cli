@@ -65,7 +65,7 @@ async function coordinatesFrom(tab: {
       }
       (globalThis as any).__surfContentAlive = () => tab.probe === true;
       try {
-        return [{ result: injection.func() }];
+        return [{ result: injection.func(), documentId: "doc-1" }];
       } finally {
         (globalThis as any).__surfContentAlive = undefined;
       }
@@ -93,7 +93,7 @@ describe("frames whose content script is gone", () => {
     expect(result).toEqual({ x: 1, y: 2 });
     expect(injections.map((injection) => injection.target)).toEqual([
       { tabId: 5, frameIds: [3] },
-      { tabId: 5, frameIds: [3] },
+      { tabId: 5, documentIds: ["doc-1"] },
     ]);
     expect(injections[1].files).toEqual(["content/index.js"]);
     expect(sends).toBe(2);

@@ -1708,6 +1708,10 @@ setInterval(() => {}, 60_000);
     throw new Error(`network.wait/network.replay failed: ${JSON.stringify({ firstFeedPage, secondPage })}`);
   }
 
+  // A tab opened before the extension reloads below; its content script goes with the old extension.
+  const staleTabId = String(tabIdFromOutput(await runSurf("tab.new", `${baseUrl}/list`)));
+  await runSurf("wait.element", "#tracked", "--tab-id", staleTabId, "--json");
+
   // Last, because it restarts the native host: a host reporting another version makes
   // each command print one stderr line, while its stdout stays the same.
   const tabListBeforeSkew = await runSurf("tab.list");
@@ -1754,6 +1758,48 @@ setInterval(() => {}, 60_000);
     reloadedHostPid === skewedHostPid
   ) {
     throw new Error(`the extension did not reload and reconnect: ${JSON.stringify({ reload, skewedHostPid, reloadedHostPid })}`);
+  }
+
+  // The tab opened before the reload answers: surf loads its script there again, once. Each Surf
+  // world on the page (the old extension's and the new one's; the page has no frames) counts the
+  // popstate listeners its script copies added, so a second copy would show as a 2, even while a
+  // command keeps the script busy.
+  const stalePage = (await browser.pages()).find((page) => page.url() === `${baseUrl}/list`);
+  const contentScriptCopies = async () => {
+    const session = await stalePage.createCDPSession();
+    const surfWorlds = [];
+    session.on("Runtime.executionContextCreated", ({ context }) => {
+      if (context.name === "Surf") surfWorlds.push(context.id);
+    });
+    await session.send("Runtime.enable");
+    const copies = [];
+    for (const contextId of surfWorlds) {
+      const { result } = await session.send("Runtime.evaluate", { expression: "window", contextId });
+      const { listeners } = await session.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
+      copies.push(listeners.filter((listener) => listener.type === "popstate").length);
+    }
+    await session.detach();
+    return copies.join(",");
+  };
+  const copiesBeforeRead = await contentScriptCopies();
+  const staleRead = await runSurf("read", "--tab-id", staleTabId);
+  const copiesAfterRead = await contentScriptCopies();
+  const [busyWait, busyRead] = await Promise.all([
+    runSurf("wait.dom", "--stable", "1500", "--tab-id", staleTabId, "--json"),
+    new Promise((resolve) => setTimeout(resolve, 300)).then(() => runSurf("read", "--tab-id", staleTabId)),
+  ]);
+  const copiesAfterBusyRead = await contentScriptCopies();
+  if (
+    !staleRead.includes('link "open"') ||
+    !busyRead.includes('link "open"') ||
+    !busyWait ||
+    copiesBeforeRead !== "1" ||
+    copiesAfterRead !== "1,1" ||
+    copiesAfterBusyRead !== "1,1"
+  ) {
+    throw new Error(
+      `a tab from before the reload was not read with one new script: ${JSON.stringify({ staleRead, busyRead, copiesBeforeRead, copiesAfterRead, copiesAfterBusyRead })}`,
+    );
   }
 
   console.log(
