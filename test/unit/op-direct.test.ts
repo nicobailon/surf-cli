@@ -61,14 +61,14 @@ function browser(fail = false) {
   return { asked, readCookies };
 }
 
-// A tab that answers every request script with one record.
-function tab() {
+// A tab that answers every request script with one record, or with `status`.
+function tab(status = 200) {
   const codes: string[] = [];
   const executeTool = async (_tool: string, args: { code: string }) => {
     codes.push(args.code);
     const body = JSON.stringify({ items: [{ title: "from the tab" }] });
     return {
-      output: JSON.stringify({ status: 200, url: "", contentType: "application/json", body }),
+      output: JSON.stringify({ status, url: "", contentType: "application/json", body }),
     };
   };
   return { codes, executeTool };
@@ -140,6 +140,31 @@ describe("the direct step", () => {
     expect(result).toMatchObject({ via: "tab", value: [{ title: "from the tab" }] });
     expect(result.attempts).toEqual([{ via: "direct", error: "status 403" }]);
     expect(page.codes).toHaveLength(1);
+  });
+
+  it("says the user may be signed out when every step answers 401 or 403", async () => {
+    for (const [direct, inTab] of [
+      [403, 403],
+      [401, 403],
+    ]) {
+      const site = await serve(json(direct, { error: "no" }));
+      const host = new URL(site.origin).hostname;
+      await expect(run(listOp(site.origin), browser(), tab(inTab))).rejects.toThrow(
+        `All steps failed (direct: status ${direct}; tab: status ${inTab}); you may be signed out of ${host}: sign in there in Chrome, then rerun`,
+      );
+    }
+    for (const [direct, inTab] of [
+      [403, 404],
+      [429, 403],
+    ]) {
+      const site = await serve(json(direct, { error: "no" }));
+      const error = await run(listOp(site.origin), browser(), tab(inTab)).catch(
+        (failure: Error) => failure,
+      );
+      expect(error.message).toBe(
+        `All steps failed (direct: status ${direct}; tab: status ${inTab})`,
+      );
+    }
   });
 
   it("falls to the tab when the response fails expect", async () => {
