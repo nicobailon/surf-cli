@@ -1820,7 +1820,6 @@ if (typeof window.addEventListener === "function") {
 
 type PageChangeSession = {
   before: PageSnapshot;
-  startedAt: number;
   lastMutationAt: number | null;
   observer: MutationObserver;
 };
@@ -2001,12 +2000,15 @@ function isSurfIndicatorMutation(record: MutationRecord): boolean {
       .every((node) => node instanceof Element && node.id.startsWith("pi-agent-"));
 }
 
+// The quiet window and the cap start once the action has finished: a slow action must not use
+// them up before the page has had a chance to react (a dialog a click adds on a short timer).
 function waitForPageSettle(session: PageChangeSession, capMs: number, quietMs: number): Promise<PageChanges["settle"]> {
+  const actionEndedAt = Date.now();
   return new Promise((resolve) => {
     const check = () => {
       const now = Date.now();
-      const elapsed = now - session.startedAt;
-      const quietSince = session.lastMutationAt ?? session.startedAt;
+      const elapsed = now - actionEndedAt;
+      const quietSince = Math.max(session.lastMutationAt ?? 0, actionEndedAt);
       if (session.lastMutationAt === null && (now - quietSince >= quietMs || elapsed >= capMs)) {
         resolve({ state: "quiet", ms: elapsed });
       } else if (session.lastMutationAt !== null && now - quietSince >= quietMs) {
@@ -2014,7 +2016,7 @@ function waitForPageSettle(session: PageChangeSession, capMs: number, quietMs: n
       } else if (elapsed >= capMs) {
         resolve({ state: "unsettled", ms: elapsed });
       } else {
-        setTimeout(check, Math.min(quietSince + quietMs, session.startedAt + capMs) - now);
+        setTimeout(check, Math.min(quietSince + quietMs, actionEndedAt + capMs) - now);
       }
     };
     check();
@@ -3108,7 +3110,6 @@ function handleContentMessage(
       const { snapshot } = capturePageSnapshot();
       const session: PageChangeSession = {
         before: snapshot,
-        startedAt: Date.now(),
         lastMutationAt: null,
         observer: new MutationObserver((records) => {
           if (records.some((record) => !isSurfIndicatorMutation(record))) session.lastMutationAt = Date.now();

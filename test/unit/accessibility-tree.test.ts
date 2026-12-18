@@ -285,7 +285,7 @@ describe("accessibility tree", () => {
     expect(keptOpen).toBe(true);
     const dialogRef = result.changes[0].ref;
     expect(result).toEqual({
-      settle: { state: "settled", ms: 340 },
+      settle: { state: "settled", ms: 300 },
       navigated: null,
       changes: [
         { kind: "added", ref: dialogRef, role: "dialog", name: "Delete project?" },
@@ -316,6 +316,53 @@ describe("accessibility tree", () => {
     });
     expect(confirm.clicked).toBe(true);
     expect(cancel.clicked).toBe(false);
+  });
+
+  it("starts the quiet window when a slow action ends, not when it began", async () => {
+    const body = document.body as unknown as FakeElement;
+    beginPageChanges();
+    // The click itself takes longer than the 300 ms quiet window and changes nothing.
+    await vi.advanceTimersByTimeAsync(400);
+    let result: any;
+    messageHandler?.(
+      { type: "END_PAGE_CHANGES", token: "action-1", capMs: 2000 },
+      {},
+      (response) => {
+        result = response;
+      },
+    );
+    // The page adds its dialog on a 50 ms timer after the click.
+    await vi.advanceTimersByTimeAsync(50);
+    body.append(element("div", { role: "dialog", "aria-label": "Delete project?" }));
+    FakeMutationObserver.mutate();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(result.settle).toEqual({ state: "settled", ms: 350 });
+    expect(result.changes).toEqual([
+      { kind: "added", ref: expect.any(String), role: "dialog", name: "Delete project?" },
+    ]);
+  });
+
+  it("starts the settle cap when a slow action ends, not when it began", async () => {
+    const body = document.body as unknown as FakeElement;
+    beginPageChanges();
+    // The click itself takes longer than the 600 ms cap and changes nothing.
+    await vi.advanceTimersByTimeAsync(700);
+    let result: any;
+    messageHandler?.(
+      { type: "END_PAGE_CHANGES", token: "action-1", capMs: 600 },
+      {},
+      (response) => {
+        result = response;
+      },
+    );
+    // From 50 ms after the click, the page changes every 50 ms and never goes quiet.
+    const ticker = setInterval(() => {
+      body.append(element("p"));
+      FakeMutationObserver.mutate();
+    }, 50);
+    await vi.advanceTimersByTimeAsync(1000);
+    clearInterval(ticker);
+    expect(result.settle).toEqual({ state: "unsettled", ms: 600 });
   });
 
   it("gives added elements refs that suggest their replacement after a re-render", async () => {
