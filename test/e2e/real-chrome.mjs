@@ -623,8 +623,19 @@ try {
   });
   const crossOriginBase = `http://127.0.0.1:${crossOriginServer.address().port}`;
 
+  const boundRequests = [];
   server = createServer((request, response) => {
     if (harvestApi(request, response)) return;
+    if (request.url === "/bound-api") {
+      // Chrome sends Sec-Fetch-Dest on every request here; Node's fetch doesn't.
+      boundRequests.push(request.headers["sec-fetch-dest"] ? "tab" : "direct");
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "secure-session-registration": '(ES256);path="/bound-register";challenge="c"',
+      });
+      response.end(JSON.stringify({ items: [{ title: "bound" }] }));
+      return;
+    }
     if (request.url === "/signed-out-api") {
       response.writeHead(403, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "sign in first" }));
@@ -1727,6 +1738,32 @@ setInterval(() => {}, 60_000);
     throw new Error(`a read refused by every step did not hint at signing in: ${JSON.stringify(signedOut)}`);
   }
   console.log(`signed-out hint: ${signedOut.stderr.trim() || signedOut.stdout.trim()}`);
+
+  // A site whose response Chrome sees with Secure-Session-Registration (a device-bound session)
+  // gets its reads from the tab only. On localhost, so the 127.0.0.1 reads above and below keep direct.
+  const boundUrl = `http://localhost:${address.port}/bound-api`;
+  writeFileSync(
+    join(harvestPlaybook, "ops/bound.json"),
+    JSON.stringify({ id: "bound", request: { url: boundUrl }, extract: { records: "$.items", fields: { title: "title" } } }),
+  );
+  const beforeBound = JSON.parse(await useHarvest("bound", "--json"));
+  const boundPage = await browser.newPage();
+  await boundPage.goto(boundUrl);
+  await boundPage.close();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const afterBound = JSON.parse(await useHarvest("bound", "--json"));
+  const boundSkip = "localhost binds its sign-in to this device, so the tab sends this request";
+  // Requests: direct (first run), the page load, tab (second run, its direct step skipped).
+  if (
+    beforeBound.via !== "direct" ||
+    afterBound.via !== "tab" ||
+    afterBound.attempts?.[0]?.via !== "direct" ||
+    !afterBound.attempts[0].error.includes(boundSkip) ||
+    boundRequests.join(",") !== "direct,tab,tab"
+  ) {
+    throw new Error(`a device-bound site still got a direct read: ${JSON.stringify({ beforeBound, afterBound, boundRequests })}`);
+  }
+  console.log(`device-bound: before ${beforeBound.via}, after ${afterBound.via} (${afterBound.attempts[0].error}); requests ${boundRequests.join(",")}`);
 
   // A tab opened before the extension reloads below; its content script goes with the old extension.
   const staleTabId = String(tabIdFromOutput(await runSurf("tab.new", `${baseUrl}/list`)));
