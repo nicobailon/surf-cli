@@ -130,6 +130,17 @@ describe("configureAgent: Claude Code (~/.claude.json)", () => {
     ).toBe(server.command);
   });
 
+  it("resolves a relative link inside a symlinked folder from where the link really is", () => {
+    const home = tempHome();
+    const real = write(home, "shared/config.toml", 'model = "x"\n');
+    fs.mkdirSync(path.join(home, "dotfiles/codex"), { recursive: true });
+    fs.symlinkSync("../../shared/config.toml", path.join(home, "dotfiles/codex/config.toml"));
+    fs.symlinkSync("dotfiles/codex", path.join(home, ".codex"));
+    configureAgent("codex", { home, server });
+    expect(fs.readFileSync(real, "utf8")).toContain("[mcp_servers.surf]");
+    expect(fs.existsSync(path.join(home, "dotfiles/shared"))).toBe(false);
+  });
+
   it("keeps a mode the umask would mask", () => {
     const home = tempHome();
     const file = write(home, ".claude.json", "{}\n");

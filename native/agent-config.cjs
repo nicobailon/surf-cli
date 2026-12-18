@@ -189,7 +189,7 @@ function configureAgent(name, { home = os.homedir(), server = serverCommand() } 
   const shown = path.join(home, agent.file);
   // A symlinked config (dotfiles) is written at its target, even when the target doesn't exist yet.
   const link = fs.lstatSync(shown, { throwIfNoEntry: false });
-  let file = link?.isSymbolicLink() ? path.resolve(path.dirname(shown), fs.readlinkSync(shown)) : shown;
+  let file = link?.isSymbolicLink() ? path.resolve(fs.realpathSync(path.dirname(shown)), fs.readlinkSync(shown)) : shown;
   let text = "";
   let mode = 0o600;
   const exists = fs.existsSync(file);
