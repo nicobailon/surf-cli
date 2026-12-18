@@ -146,7 +146,7 @@ To limit a client to some sites, add `--sites`:
 surf remote authorize agent-macbook --sites github.com,example.com --output ~/agent-macbook.surf-credential.json
 ```
 
-Each site covers its subdomains. The host then refuses that client any command on another site: opening one (`go`, `tab.new`, `window.new`, `session.new`), reading or acting on a tab that is on one, and commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). A client authorized without `--sites` keeps full authority. The host checks the sites it saved in `remote-clients.json`, so editing the credential file changes nothing; to change them, revoke the client and authorize it again.
+Each site covers its subdomains. The host then refuses that client any command on another site: opening one (`go`, `tab.new`, `window.new`, `session.new`), reading or acting on a tab that is on one, and commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). Streams (`--stream`), frames (`frame.switch`, `frame.js`), `ai` and files on the browser host (`remote:` paths) are refused too. A client authorized without `--sites` keeps full authority. The host checks the sites it saved in `remote-clients.json`, so editing the credential file changes nothing; to change them, revoke the client and authorize it again.
 
 From the authorized client:
 

@@ -12,7 +12,7 @@ surf remote list
 surf remote revoke laptop
 ```
 
-A client made with `--sites` can open only those sites and use only tabs on them; the host refuses anything else with `[site_not_allowed]`, including commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands).
+A client made with `--sites` can open only those sites and use only tabs on them; the host refuses anything else with `[site_not_allowed]`, including commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). Streams (`--stream`), frames (`frame.switch`, `frame.js`), `ai` and files on the browser host (`remote:` paths) are refused too.
 
 ## On the client
 
