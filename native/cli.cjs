@@ -2551,7 +2551,15 @@ if (args[0] === "update" && !helpRequested()) {
 if (args[0] === "install") {
   const { spawnSync } = require("child_process");
   const scriptPath = require("path").resolve(__dirname, "../scripts/install-native-host.cjs");
-  const installArgs = args.slice(1);
+  const agentConfig = require("./agent-config.cjs");
+  let agents;
+  let installArgs;
+  try {
+    ({ agents, rest: installArgs } = agentConfig.takeAgentArgs(args.slice(1)));
+  } catch (error) {
+    console.error(`Error: ${error.message}`);
+    process.exit(1);
+  }
 
   if (installArgs[0] === "--help" || installArgs[0] === "-h") {
     console.log(`
@@ -2576,9 +2584,12 @@ Options:
                   Persist the local POSIX socket mode (default: 600); 660 requires --socket-group.
   --socket-group <group-or-gid>
                   Persist the local POSIX socket group for mode 660.
+  --agent <name>  Also add surf's MCP server to an agent's config: claude, codex, cursor
+                  Multiple: --agent claude,codex. Backs the file up first.
 
 Examples:
   surf install
+  surf install --agent claude
   surf install --browser brave
   surf install --browser all
   surf install --target linux
@@ -2591,7 +2602,24 @@ Examples:
   const result = spawnSync(process.execPath, [scriptPath, ...installArgs], {
     stdio: "inherit",
   });
-  process.exit(result.status || 0);
+  if (result.status || agents.length === 0) process.exit(result.status || 0);
+
+  let failed = false;
+  let changed = false;
+  console.log("\nAgent MCP server:");
+  for (const agent of agents) {
+    try {
+      const outcome = agentConfig.configureAgent(agent);
+      changed ||= outcome.status !== "unchanged";
+      console.log(`  ${agentConfig.formatAgentResult(outcome)}`);
+    } catch (error) {
+      failed = true;
+      const { label, file } = agentConfig.AGENTS[agent];
+      console.error(`  ${label}: Could not update ~/${file}: ${error.message}. It was left as it was.`);
+    }
+  }
+  if (changed) console.log("  Restart the agent to load surf's tools.");
+  process.exit(failed ? 1 : 0);
 }
 
 if (args[0] === "uninstall") {
