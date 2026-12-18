@@ -625,6 +625,11 @@ try {
 
   server = createServer((request, response) => {
     if (harvestApi(request, response)) return;
+    if (request.url === "/signed-out-api") {
+      response.writeHead(403, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "sign in first" }));
+      return;
+    }
     const extraPage = fixturePages(request, { crossOriginBase });
     if (extraPage !== null) {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -1707,6 +1712,21 @@ setInterval(() => {}, 60_000);
   if (firstFeedPage.json?.data?.items?.[0]?.id !== "item-1" || secondPage.status !== 200 || secondPage.json?.data?.items?.[0]?.id !== "item-5") {
     throw new Error(`network.wait/network.replay failed: ${JSON.stringify({ firstFeedPage, secondPage })}`);
   }
+
+  // A read whose direct and tab steps both answer 403 says the user may be signed out of the site.
+  writeFileSync(
+    join(harvestPlaybook, "ops/signed-out.json"),
+    JSON.stringify({ id: "signed-out", request: { url: `${baseUrl}/signed-out-api` }, extract: { records: "$.items", fields: { title: "title" } } }),
+  );
+  const signedOut = await useHarvest("signed-out").then(
+    (stdout) => ({ stdout, stderr: "" }),
+    (error) => ({ code: error.code, stdout: error.stdout ?? "", stderr: error.stderr ?? "" }),
+  );
+  const signedOutHint = "All steps failed (direct: status 403; tab: status 403); you may be signed out of 127.0.0.1: sign in there in Chrome, then rerun";
+  if (!signedOut.code || !`${signedOut.stdout}${signedOut.stderr}`.includes(signedOutHint)) {
+    throw new Error(`a read refused by every step did not hint at signing in: ${JSON.stringify(signedOut)}`);
+  }
+  console.log(`signed-out hint: ${signedOut.stderr.trim() || signedOut.stdout.trim()}`);
 
   // A tab opened before the extension reloads below; its content script goes with the old extension.
   const staleTabId = String(tabIdFromOutput(await runSurf("tab.new", `${baseUrl}/list`)));

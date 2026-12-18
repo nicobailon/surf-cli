@@ -91,6 +91,11 @@ function siteOrigins(op) {
   return origins;
 }
 
+// The site's host name, as the user knows it: x.com.
+function siteName(url, origins) {
+  try { return new URL(url ?? [...origins][0]).hostname; } catch { return "the site"; }
+}
+
 function assertSite(url, origins) {
   const { origin } = new URL(url);
   if (origins.size > 0 && !origins.has(origin)) throw new Error(`refused: ${origin} is not this op's site (${[...origins].join(", ")})`);
@@ -194,7 +199,7 @@ async function readPages(via, context) {
     context.answer.status = response.status;
     if (response.status >= 400) {
       // A 404 or 410 is the op's shape (self-repair may rebuild it); 401, 403, 429 and 5xx are not.
-      if (page === 1) throw Object.assign(new Error(`status ${response.status}`), { shape: [404, 410].includes(response.status) });
+      if (page === 1) throw Object.assign(new Error(`status ${response.status}`), { status: response.status, shape: [404, 410].includes(response.status) });
       return { value: records, note: `stopped at page ${page}: status ${response.status}` };
     }
     let value;
@@ -243,6 +248,8 @@ async function runOp({ playbook, op, args, url, pages = 1, env = {}, readCookies
   const vias = opSteps(op, readCookies !== undefined);
   const attempts = [];
   let shape = false;
+  // Every step answered 401 or 403: the user may be signed out of the site.
+  let refused = true;
   for (const via of vias) {
     let dispatched = false;
     const markDispatched = async () => {
@@ -263,6 +270,7 @@ async function runOp({ playbook, op, args, url, pages = 1, env = {}, readCookies
       const message = error?.message || String(error);
       attempts.push({ via, error: message });
       shape = error?.shape === true;
+      refused &&= [401, 403].includes(error?.status);
       onEvent({ type: "strategy.failed", ...event, error: message, endedAt: new Date().toISOString() });
       if (write) {
         await afterDispatch({ status: dispatched && !error?.notSent ? "indeterminate" : "not_dispatched", via, error: message, answered: answer.status < 500 });
@@ -271,7 +279,9 @@ async function runOp({ playbook, op, args, url, pages = 1, env = {}, readCookies
     }
   }
   // `shape`: the last step got an answer without the records, or a 404 or 410.
-  throw Object.assign(new Error(`All steps failed (${attempts.map((attempt) => `${attempt.via}: ${attempt.error}`).join("; ")})`), { shape });
+  const failed = `All steps failed (${attempts.map((attempt) => `${attempt.via}: ${attempt.error}`).join("; ")})`;
+  const hint = refused && attempts.length > 0 ? `; you may be signed out of ${siteName(url, origins)}: sign in there in Chrome, then rerun` : "";
+  throw Object.assign(new Error(failed + hint), { shape });
 }
 
 /** Sends one request from the tab, as a read's tab step does: { status, url, contentType, body }. */
