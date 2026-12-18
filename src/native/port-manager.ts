@@ -176,6 +176,9 @@ function connect(): void {
     });
   } catch (err) {
     debugLog("Failed to connect to native host:", err);
+    applyHealth({ connected: false }).catch((healthError) =>
+      debugLog("Failed to set toolbar health:", healthError),
+    );
     reconnectTimeout = setTimeout(connect, 10000);
   }
 }

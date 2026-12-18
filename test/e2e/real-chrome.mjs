@@ -779,7 +779,9 @@ setInterval(() => {}, 60_000);
 
   const worker = await workerTarget.worker();
   if (!worker) throw new Error("Could not access the Surf service worker");
-  // The toolbar badge, as the user sees it: none while connected on the same version.
+  // The toolbar badge, as the user sees it: none while connected on the same version. This first
+  // check matches the manifest's default too; the host-down and versions-differ checks below show
+  // onDisconnect and HOST_READY setting it.
   const toolbar = () =>
     worker.evaluate(async () => ({
       text: await chrome.action.getBadgeText({}),

@@ -94,6 +94,22 @@ describe("toolbar health badge", () => {
     expect(badge()).toMatchObject({ text: "×", title: "Host not running · run surf doctor" });
   });
 
+  it("shows the red × when the native host can't be started at all", async () => {
+    vi.resetModules();
+    const chrome = createChromeMock() as any;
+    (globalThis as any).chrome = chrome;
+    chrome.runtime.connectNative.mockImplementation(() => {
+      throw new Error("Access to the native messaging host is forbidden.");
+    });
+    const { initNativeMessaging } = await import("../../../src/native/port-manager");
+    initNativeMessaging(vi.fn().mockResolvedValue({}));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(chrome.action.setBadgeText).toHaveBeenLastCalledWith({ text: "×" });
+    expect(chrome.action.setTitle).toHaveBeenLastCalledWith({
+      title: "Host not running · run surf doctor",
+    });
+  });
+
   it("shows an amber ! when the extension is older than the CLI", async () => {
     const { receive, settle, badge } = await connect("2.9.0");
     await receive({ type: "HOST_READY", hostVersion: "2.10.0" });
