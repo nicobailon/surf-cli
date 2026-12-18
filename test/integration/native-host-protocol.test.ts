@@ -200,6 +200,7 @@ type HostHarness = {
   send(message: NativeMessage): void;
   sendAll(messages: NativeMessage[]): void;
   socketPath: string;
+  ready: NativeMessage;
   remoteCredentialPath?: string;
   remoteStateDir?: string;
   stderr(): string;
@@ -353,7 +354,7 @@ async function startHostHarness(
     closedChildren.add(child);
   });
 
-  await waitForMessage((message) => message.type === "HOST_READY", "HOST_READY");
+  const ready = await waitForMessage((message) => message.type === "HOST_READY", "HOST_READY");
   child.stdin.write(
     encodeNativeMessage({
       type: "EXTENSION_HELLO",
@@ -370,6 +371,7 @@ async function startHostHarness(
 
   return {
     child,
+    ready,
     remoteCredentialPath,
     remoteStateDir,
     send(message) {
@@ -997,6 +999,11 @@ describe("native host protocol integration", () => {
       /Unknown input --urls for x thread\. Did you mean --url\? Its inputs: --url \(required\)/,
     );
     await host.expectNoMessage((message) => message.type !== "HOST_READY", "an op step");
+  });
+
+  it("sends its version to the extension in HOST_READY", async () => {
+    const host = await startHostHarness({ SURF_TEST_HOST_VERSION: "0.0.1" });
+    expect(host.ready).toMatchObject({ type: "HOST_READY", hostVersion: "0.0.1" });
   });
 
   it("prints one stderr line, and leaves stdout alone, when the host version differs from the CLI", async () => {
