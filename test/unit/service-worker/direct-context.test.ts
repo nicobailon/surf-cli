@@ -75,4 +75,20 @@ describe("the direct step's cookie read", () => {
     });
     await expect(read("https://a.test/x")).resolves.toMatchObject({ cookies: [{ name: "sid" }] });
   });
+
+  it("keeps every site when headers arrive at once, and none from incognito", async () => {
+    const { handleMessage, chrome } = await load();
+    const read = (url: string) => handleMessage({ type: "GET_DIRECT_REQUEST_CONTEXT", url }, {});
+    const [onHeaders] = chrome.webRequest.onHeadersReceived.addListener.mock.calls[0];
+    const headers = [{ name: "Secure-Session-Registration", value: "x" }];
+    onHeaders({ url: "https://one.test/", responseHeaders: headers });
+    onHeaders({ url: "https://two.test/", responseHeaders: headers });
+    onHeaders({ url: "https://private.test/", incognito: true, responseHeaders: headers });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect(read("https://one.test/")).rejects.toMatchObject({ code: "tab_only" });
+    await expect(read("https://two.test/")).rejects.toMatchObject({ code: "tab_only" });
+    await expect(read("https://private.test/")).resolves.toMatchObject({
+      cookies: [{ name: "sid" }],
+    });
+  });
 });

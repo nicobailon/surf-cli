@@ -26,12 +26,18 @@ async function boundSites(): Promise<string[]> {
   return Array.isArray(stored) ? stored : [];
 }
 
-/** Notes the response's site when it carries a DBSC header. */
-export async function noteDeviceBound(details: { url: string; responseHeaders?: { name: string }[] }): Promise<void> {
-  if (!details.responseHeaders?.some(({ name }) => HEADER.test(name))) return;
+// Notes run one after another, so two at once don't each write over the other.
+let noting: Promise<void> = Promise.resolve();
+
+/** Notes the response's site when it carries a DBSC header; an incognito response is not kept. */
+export function noteDeviceBound(details: { url: string; incognito?: boolean; responseHeaders?: { name: string }[] }): Promise<void> {
+  if (details.incognito || !details.responseHeaders?.some(({ name }) => HEADER.test(name))) return Promise.resolve();
   const site = siteOf(new URL(details.url).hostname);
-  const sites = await boundSites();
-  if (!sites.includes(site)) await chrome.storage.local.set({ [KEY]: [...sites, site] });
+  noting = noting.catch(() => {}).then(async () => {
+    const sites = await boundSites();
+    if (!sites.includes(site)) await chrome.storage.local.set({ [KEY]: [...sites, site] });
+  });
+  return noting;
 }
 
 /** The site of `url` when it binds its sign-in to this device; else undefined. */
