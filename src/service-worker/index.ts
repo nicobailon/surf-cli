@@ -4783,8 +4783,6 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
   const send = (message: object) => sendToContent(tabId, message, { frameId });
   const release = () => send({ type: "END_PAGE_CHANGES", token, capMs: 0 }).catch(() => {});
   const beginRequest = send({ type: "BEGIN_PAGE_CHANGES", token });
-  const startedAt = Date.now();
-  const remainingMs = () => Math.max(0, startedAt + capMs - Date.now());
   const begin = await answerWithin(beginRequest, PAGE_CHANGES_BEGIN_TIMEOUT_MS);
   if (begin === TIMED_OUT) beginRequest.then((late) => late?.ok && release()).catch(() => {});
   if (!begin?.ok) return run();
@@ -4800,6 +4798,9 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
     release();
     return result;
   }
+  // The settle wait, like the page's, counts from the end of the action.
+  const endedAt = Date.now();
+  const remainingMs = () => Math.max(0, endedAt + capMs - Date.now());
   const end = await answerWithin(
     send({ type: "END_PAGE_CHANGES", token, capMs }),
     remainingMs() + PAGE_CHANGES_END_GRACE_MS,
@@ -4822,7 +4823,7 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
       to = frame.url;
     }
     const pageChanges: PageChanges = {
-      settle: { state: loaded ? "settled" : "unsettled", ms: Date.now() - startedAt },
+      settle: { state: loaded ? "settled" : "unsettled", ms: Date.now() - endedAt },
       navigated: { from: begin.url, to, title },
       changes: [],
       text: [],
