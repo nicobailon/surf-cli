@@ -576,7 +576,7 @@ function sendOwnedExtensionMessage(request, message) {
 // its cookies for a direct request, or capture the network of a tab on one. Each check reads
 // ~/surf.json, so a change applies at once; a file that can't be read refuses (fails closed).
 const SITE_URL_MESSAGES = new Set([
-  "EXECUTE_NAVIGATE", "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL",
+  "EXECUTE_NAVIGATE", "NEW_TAB", "TABS_CREATE", "WINDOW_NEW", "SESSION_CREATE_TARGET", "GET_DIRECT_REQUEST_CONTEXT", "HEALTH_CHECK_URL", "SMOKE_TEST",
 ]);
 // Capture is checked per tab: a tab on an excluded site, by its current URL.
 const SITE_CAPTURE_MESSAGES = new Set([

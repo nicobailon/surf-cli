@@ -892,6 +892,7 @@ describe("native host protocol integration", () => {
       [["go", "MYBANK.COM"], "EXECUTE_NAVIGATE"],
       [["tab.new", "https://mybank.com/"], "NEW_TAB"],
       [["window.new", "--url", "https://mybank.com/"], "WINDOW_NEW"],
+      [["smoke", "--urls", "https://example.com/", "https://mybank.com/"], "SMOKE_TEST"],
       [["session.new", "bank", "--url", "https://mybank.com/"], "SESSION_CREATE_TARGET"],
     ])("refuses surf %j before it reaches the browser", async (args, type) => {
       const env = excluding();

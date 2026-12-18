@@ -11,6 +11,7 @@ describe("site-match", () => {
     expect(normalizeSiteHost("  mybank.com  ")).toBe("mybank.com");
     expect(normalizeSiteHost("localhost:3000")).toBe("localhost");
     expect(normalizeSiteHost("bücher.de")).toBe("xn--bcher-kva.de");
+    expect(normalizeSiteHost("a_b.example.com")).toBe("a_b.example.com");
   });
 
   it("refuses what is not a host name", () => {

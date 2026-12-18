@@ -3,7 +3,8 @@
 // but not notmybank.com. URLs are parsed as the browser parses them (WHATWG URL), so the host is
 // the one the browser would open.
 
-const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+// Underscores too: Chrome opens a_b.example.com.
+const LABEL = /^(?!-)[a-z0-9_-]{1,63}(?<!-)$/;
 
 function parseHost(input) {
   try {
