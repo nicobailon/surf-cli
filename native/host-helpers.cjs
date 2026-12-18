@@ -874,7 +874,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "list_tabs":
       return { type: "LIST_TABS" };
     case "new_tab":
-      return { type: "NEW_TAB", url: a.url, urls: a.urls };
+      return { type: "NEW_TAB", url: a.url, urls: Array.isArray(a.urls) ? a.urls : undefined };
     case "switch_tab":
       return { type: "SWITCH_TAB", tabId: a.tab_id || a.tabId };
     case "close_tab":
@@ -882,7 +882,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "tab.list":
       return { type: "LIST_TABS" };
     case "tab.new":
-      return { type: "NEW_TAB", url: a.url, urls: a.urls };
+      return { type: "NEW_TAB", url: a.url, urls: Array.isArray(a.urls) ? a.urls : undefined };
     case "tab.switch": {
       const id = a.id || a.tab_id || a.tabId;
       if (typeof id === "string" && !/^\d+$/.test(id)) {
@@ -1143,7 +1143,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "smoke":
       return { 
         type: "SMOKE_TEST", 
-        urls: a.urls || [],
+        urls: Array.isArray(a.urls) ? a.urls : [],
         routes: a.routes,
         savePath: a.screenshot,
         failFast: a["fail-fast"] || false,

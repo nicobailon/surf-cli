@@ -1,15 +1,18 @@
 # Remote browser host
 
-Drive Chrome on another machine (for example over Tailscale). Network reachability is not permission: each client needs its own credential, and that credential carries full Surf authority over the browser.
+Drive Chrome on another machine (for example over Tailscale). Network reachability is not permission: each client needs its own credential, and that credential carries full Surf authority over the browser unless it was made with `--sites`.
 
 ## On the browser host (macOS or Linux)
 
 ```bash
 surf remote authorize laptop --output ./laptop.json      # mode 0600; move it to the client securely
+surf remote authorize agent --sites github.com,example.com --output ./agent.json   # only these sites and their subdomains
 surf install --listen 100.101.102.103:4321
 surf remote list
 surf remote revoke laptop
 ```
+
+A client made with `--sites` can open only those sites and use only tabs on them; the host refuses anything else with `[site_not_allowed]`, including commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). Streams (`--stream`), frames (`frame.switch`, `frame.js`), `ai` and files on the browser host (`remote:` paths) are refused too.
 
 ## On the client
 

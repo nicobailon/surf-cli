@@ -203,6 +203,8 @@ type HostHarness = {
   ready: NativeMessage;
   remoteCredentialPath?: string;
   remoteStateDir?: string;
+  // The URL the fake extension reports for the tab a command targets.
+  setTargetUrl(url: string): void;
   stderr(): string;
   waitForMessage(
     predicate: (message: NativeMessage) => boolean,
@@ -218,7 +220,9 @@ type HostHarness = {
 async function startHostHarness(
   env: Record<string, string | undefined> = {},
   tcpPort?: number,
+  remoteSites?: string,
 ): Promise<HostHarness> {
+  let targetUrl = "https://example.test/";
   const socketPath = createSocketPath();
   const remoteStateDir =
     tcpPort === undefined
@@ -228,7 +232,12 @@ async function startHostHarness(
     remoteStateDir === undefined ? undefined : path.join(remoteStateDir, "client.json");
   if (remoteStateDir && remoteCredentialPath) {
     tempDirs.push(remoteStateDir);
-    remoteAuth.authorizeClient("integration-client", remoteCredentialPath, remoteStateDir);
+    remoteAuth.authorizeClient(
+      "integration-client",
+      remoteCredentialPath,
+      remoteStateDir,
+      remoteSites === undefined ? {} : { sites: remoteSites },
+    );
   }
   const hostPath = path.join(process.cwd(), "native", "host.cjs");
   const preloadedListener =
@@ -294,7 +303,7 @@ async function startHostHarness(
             id: message.id,
             tabId: requestedTabId,
             windowId: 1,
-            url: "https://example.test/",
+            url: targetUrl,
             title: "Example",
             active: true,
             restricted: false,
@@ -374,6 +383,9 @@ async function startHostHarness(
     ready,
     remoteCredentialPath,
     remoteStateDir,
+    setTargetUrl(url) {
+      targetUrl = url;
+    },
     send(message) {
       child.stdin.write(encodeNativeMessage(message));
     },
@@ -986,6 +998,304 @@ describe("native host protocol integration", () => {
         /surf\.json isn't valid JSON .*fix it so surf can check excluded sites/,
       );
       await host.expectNoMessage((message) => message.type === "EXECUTE_NAVIGATE", "navigate");
+    });
+  });
+
+  describe("site-scoped remote clients", () => {
+    const sites = "this client's sites (example.test)";
+    // A remote client over TCP, authorized for `remoteSites` (none: full authority), and the env
+    // that points the CLI at it. HOME is a fresh folder, so no ~/surf.json exclusions apply.
+    const remoteHost = async (remoteSites?: string) => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "surf-host-scoped-"));
+      tempDirs.push(home);
+      const reservation = net.createServer();
+      await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
+      const tcpPort = reservation.address().port;
+      await new Promise<void>((resolve) => reservation.close(resolve));
+      const env = { HOME: home, USERPROFILE: home };
+      const host = await startHostHarness(env, tcpPort, remoteSites);
+      const cliEnv = {
+        ...env,
+        SURF_REMOTE: `127.0.0.1:${tcpPort}`,
+        SURF_REMOTE_CREDENTIAL: host.remoteCredentialPath ?? "",
+      };
+      return { host, cliEnv };
+    };
+    const answer = async (host: HostHarness, type: string, reply: NativeMessage = {}) => {
+      const message = await host.waitForMessage((item) => item.type === type, type);
+      host.send({ id: message.id, ...reply });
+      return message;
+    };
+
+    it.each([
+      [["go", "https://evil.test/"], "EXECUTE_NAVIGATE", "evil.test"],
+      [["go", "https://notexample.test/"], "EXECUTE_NAVIGATE", "notexample.test"],
+      [["tab.new", "https://evil.test/"], "NEW_TAB", "evil.test"],
+      [["window.new", "--url", "https://evil.test/"], "WINDOW_NEW", "evil.test"],
+    ])("refuses surf %j outside the client's sites", async (args, type, host) => {
+      const remote = await remoteHost("example.test");
+      const result = await runCli(args, remote.host.socketPath, remote.cliEnv);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Error: ${host} is not one of ${sites}`);
+      await remote.host.expectNoMessage((message) => message.type === type, type);
+    });
+
+    it("opens its site's subdomains", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(
+        ["go", "https://app.example.test/login"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://example.test/" });
+      const navigate = await answer(remote.host, "EXECUTE_NAVIGATE", { success: true });
+      expect(navigate.url).toBe("https://app.example.test/login");
+      expect((await cli).code).toBe(0);
+    });
+
+    it("refuses a command on a tab outside its sites", async () => {
+      const remote = await remoteHost("example.test");
+      remote.host.setTargetUrl("https://mail.other.test/inbox");
+      const result = await runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `Error: The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      await remote.host.expectNoMessage((message) => message.type === "GET_PAGE_TEXT", "read");
+    });
+
+    it("reads a tab on its site", async () => {
+      const remote = await remoteHost("example.test");
+      remote.host.setTargetUrl("https://www.example.test/a");
+      const cli = runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", {
+        url: "https://www.example.test/a",
+      });
+      await answer(remote.host, "GET_PAGE_TEXT", { text: "on its site" });
+      const result = await cli;
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("on its site");
+    });
+
+    it("refuses commands that reach beyond one tab, such as tab.list", async () => {
+      const remote = await remoteHost("example.test");
+      const result = await runCli(["tab.list"], remote.host.socketPath, remote.cliEnv);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        "Error: tab.list isn't allowed for a client limited to sites (example.test)",
+      );
+      await remote.host.expectNoMessage((message) => message.type === "LIST_TABS", "tab list");
+    });
+
+    it("checks the tab again when the command runs: a tab that left its site after targeting", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", {
+        url: "https://mail.other.test/inbox",
+      });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `Error: The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      await remote.host.expectNoMessage((message) => message.type === "GET_PAGE_TEXT", "read");
+    });
+
+    it("refuses a batch step it may not run", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(
+        ["batch", "--actions", JSON.stringify([{ type: "js", code: "1" }, { type: "tab.list" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://example.test/" });
+      await answer(remote.host, "EXECUTE_JAVASCRIPT", { result: 1 });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        "tab.list isn't allowed for a client limited to sites (example.test)",
+      );
+      await remote.host.expectNoMessage((message) => message.type === "LIST_TABS", "tab list");
+    });
+
+    it("refuses a batch step once the tab has left its site", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(
+        [
+          "batch",
+          "--actions",
+          JSON.stringify([
+            { type: "js", code: "location.href = 'https://mail.other.test/'" },
+            { type: "js", code: "document.cookie" },
+          ]),
+        ],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://example.test/" });
+      await answer(remote.host, "EXECUTE_JAVASCRIPT", { result: null });
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://mail.other.test/" });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      await remote.host.expectNoMessage(
+        (message) => message.type === "EXECUTE_JAVASCRIPT",
+        "second js",
+      );
+    });
+
+    it("refuses a surf hook --do step it may not run", async () => {
+      const remote = await remoteHost("example.test");
+      let done = false;
+      const cli = runCli(
+        ["hook", "https://www.example.test/", "--goal", "items", "--do", "tab.list"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      ).finally(() => {
+        done = true;
+      });
+      // A browser whose tab is on the client's site: each message the hook sends gets an answer.
+      const sent: string[] = [];
+      while (!done) {
+        const message = await Promise.race([
+          remote.host.waitForMessage((item) => item.type !== "HOST_READY", "a hook step"),
+          cli.then(() => null),
+        ]).catch(() => null);
+        if (message) {
+          sent.push(String(message.type));
+          remote.host.send({ id: message.id, success: true, url: "https://www.example.test/" });
+        }
+      }
+      const result = await cli;
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain(
+        "tab.list isn't allowed for a client limited to sites (example.test)",
+      );
+      expect(sent).toContain("START_NETWORK_CAPTURE");
+      expect(sent).not.toContain("LIST_TABS");
+    });
+
+    it("refuses picking a frame, which may be another site, and reloading the extension", async () => {
+      const remote = await remoteHost("example.test");
+      const frame = await runCli(
+        ["frame.switch", "--id", "3"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(frame.code).toBe(1);
+      expect(frame.stderr).toContain(
+        "frame.switch isn't allowed for a client limited to sites (example.test)",
+      );
+      const [host, port] = remote.cliEnv.SURF_REMOTE.split(":");
+      const socket = net.createConnection({ host, port: Number(port) });
+      await new Promise<void>((resolve) => socket.once("connect", resolve));
+      await remoteTransport.authenticateClient(socket, remote.host.remoteCredentialPath);
+      const reply = new Promise<string>((resolve) =>
+        socket.once("data", (chunk: any) => resolve(chunk.toString("utf8"))),
+      );
+      remoteTransport.writeFrame(socket, { type: "reload_extension_request" });
+      expect(JSON.parse(await reply)).toMatchObject({
+        type: "reload_extension_response",
+        ok: false,
+        error: "reload_extension isn't allowed for a client limited to sites (example.test)",
+      });
+      socket.destroy();
+      await remote.host.expectNoMessage(
+        (message) => message.type === "RELOAD_EXTENSION" || message.type === "FRAME_SWITCH",
+        "reload or frame",
+      );
+    });
+
+    it("refuses a close_tab batch step on a tab that is on another site", async () => {
+      const remote = await remoteHost("example.test");
+      const cli = runCli(
+        ["batch", "--tab-id", "42", "--actions", JSON.stringify([{ type: "close_tab" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      await answer(remote.host, "GET_PLAYBOOK_RECORD_CONTEXT", { url: "https://mail.other.test/" });
+      const result = await cli;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      await remote.host.expectNoMessage((message) => message.type === "CLOSE_TAB", "close");
+    });
+
+    it("refuses a command the host answers itself on a tab of another site", async () => {
+      const remote = await remoteHost("example.test");
+      remote.host.setTargetUrl("https://mail.other.test/inbox?token=abc");
+      const result = await runCli(["tab.name", "probe"], remote.host.socketPath, remote.cliEnv);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `Error: The tab is on mail.other.test, which is not one of ${sites}`,
+      );
+      expect(result.stdout).not.toContain("token=abc");
+    });
+
+    it("refuses streams, a remote: path and a batch step's host path", async () => {
+      const remote = await remoteHost("example.test");
+      const stream = await runCli(["console", "--stream"], remote.host.socketPath, remote.cliEnv);
+      expect(stream.stderr).toContain(
+        "console --stream isn't allowed for a client limited to sites (example.test)",
+      );
+      const upload = await runCli(
+        ["upload", "--ref", "e1", "--files", "remote:/etc/hosts"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(upload.code).toBe(1);
+      expect(upload.stderr).toContain(
+        "remote:/etc/hosts isn't allowed for a client limited to sites (example.test)",
+      );
+      const shot = await runCli(
+        ["batch", "--actions", JSON.stringify([{ type: "screenshot", output: "/tmp/shot.png" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(shot.code).toBe(1);
+      expect(shot.stderr).toContain(
+        "/tmp/shot.png isn't allowed for a client limited to sites (example.test)",
+      );
+      const nested = await runCli(
+        ["batch", "--actions", JSON.stringify([{ type: "batch", file: "/etc/hosts" }])],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(nested.stderr).toContain(
+        "/etc/hosts isn't allowed for a client limited to sites (example.test)",
+      );
+      const networkPath = await runCli(
+        ["network", "--network-path", "/tmp/surf-np"],
+        remote.host.socketPath,
+        remote.cliEnv,
+      );
+      expect(networkPath.stderr).toContain(
+        "/tmp/surf-np isn't allowed for a client limited to sites (example.test)",
+      );
+      await remote.host.expectNoMessage(
+        (message) =>
+          ["STREAM_CONSOLE", "UPLOAD_FILE", "EXECUTE_SCREENSHOT", "READ_NETWORK_REQUESTS"].includes(
+            String(message.type),
+          ),
+        "stream, upload or screenshot",
+      );
+    });
+
+    it("leaves a credential without --sites its full authority", async () => {
+      const remote = await remoteHost();
+      remote.host.setTargetUrl("https://mail.other.test/inbox");
+      const go = runCli(["go", "https://evil.test/"], remote.host.socketPath, remote.cliEnv);
+      await answer(remote.host, "EXECUTE_NAVIGATE", { success: true });
+      expect((await go).code).toBe(0);
+      const read = runCli(["page.text"], remote.host.socketPath, remote.cliEnv);
+      await answer(remote.host, "GET_PAGE_TEXT", { text: "any tab" });
+      expect((await read).code).toBe(0);
+      const list = runCli(["tab.list"], remote.host.socketPath, remote.cliEnv);
+      await answer(remote.host, "LIST_TABS", { tabs: [] });
+      expect((await list).code).toBe(0);
     });
   });
 

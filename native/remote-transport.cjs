@@ -324,8 +324,13 @@ function createServerAuthSession({ socket, stateDir, send = (value) => writeFram
   };
 }
 
+// The client's registry entry, read again on each request so a revoke applies at once; null when revoked.
+function findClient(stateDir, clientId) {
+  return loadRegistry(stateDir).clients.find((entry) => entry.id === clientId) ?? null;
+}
+
 function isClientAuthorized(stateDir, clientId) {
-  return loadRegistry(stateDir).clients.some((entry) => entry.id === clientId);
+  return findClient(stateDir, clientId) !== null;
 }
 
 module.exports = {
@@ -336,6 +341,7 @@ module.exports = {
   authenticateClient,
   createFrameParser,
   createServerAuthSession,
+  findClient,
   isClientAuthorized,
   waitForFrame,
   writeFrame,
