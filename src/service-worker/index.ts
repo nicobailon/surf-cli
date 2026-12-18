@@ -18,6 +18,7 @@ import {
   readinessErrorCode,
 } from "../utils/readiness-poll";
 import { initNativeMessaging, postToNativeHost } from "../native/port-manager";
+import { deviceBoundSite, noteDeviceBound } from "./device-bound";
 import { buildSemanticVision, fetchSemanticVisionIcon } from "./semantic-vision";
 
 debugLog("Service worker loaded");
@@ -991,6 +992,12 @@ const finishInPage = (details: { tabId: number; frameId: number; timeStamp: numb
 };
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(finishInPage);
 chrome.webNavigation.onHistoryStateUpdated.addListener(finishInPage);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => void noteDeviceBound(details).catch((error) => debugLog("Failed to note a device-bound site:", error)),
+  { urls: ["<all_urls>"] },
+  ["responseHeaders"],
+);
 
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -4289,8 +4296,10 @@ export async function handleMessage(
       if (!/^https?:\/\//i.test(url)) throw new Error("GET_DIRECT_REQUEST_CONTEXT needs an http or https URL");
       // An incognito tab keeps its own cookies, which this read would miss; its tab sends the request.
       if (typeof message.sourceTabId === "number" && (await chrome.tabs.get(message.sourceTabId)).incognito) {
-        throw new Error("the session's tab is incognito, so the tab sends this request");
+        throw new BrowserCommandError("tab_only", "the session's tab is incognito, so the tab sends this request");
       }
+      const bound = await deviceBoundSite(url);
+      if (bound) throw new BrowserCommandError("tab_only", `${bound} binds its sign-in to this device, so the tab sends this request`);
       const cookies = await chrome.cookies.getAll({ url });
       return { cookies: cookies.map(({ name, value }) => ({ name, value })), userAgent: navigator.userAgent };
     }

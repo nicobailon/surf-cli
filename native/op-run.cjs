@@ -248,7 +248,7 @@ async function runOp({ playbook, op, args, url, pages = 1, env = {}, readCookies
   const vias = opSteps(op, readCookies !== undefined);
   const attempts = [];
   let shape = false;
-  // Every step answered 401 or 403: the user may be signed out of the site.
+  // Every step answered 401 or 403, or left the request to the tab: the user may be signed out of the site.
   let refused = true;
   for (const via of vias) {
     let dispatched = false;
@@ -270,7 +270,7 @@ async function runOp({ playbook, op, args, url, pages = 1, env = {}, readCookies
       const message = error?.message || String(error);
       attempts.push({ via, error: message });
       shape = error?.shape === true;
-      refused &&= [401, 403].includes(error?.status);
+      refused &&= error?.code === "tab_only" || [401, 403].includes(error?.status);
       onEvent({ type: "strategy.failed", ...event, error: message, endedAt: new Date().toISOString() });
       if (write) {
         await afterDispatch({ status: dispatched && !error?.notSent ? "indeterminate" : "not_dispatched", via, error: message, answered: answer.status < 500 });

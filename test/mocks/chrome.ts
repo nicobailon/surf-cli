@@ -47,6 +47,12 @@ type ChromeMock = {
       removeListener: ReturnType<typeof vi.fn>;
     };
   };
+  webRequest: {
+    onHeadersReceived: {
+      addListener: ReturnType<typeof vi.fn>;
+      removeListener: ReturnType<typeof vi.fn>;
+    };
+  };
   webNavigation: {
     getAllFrames: ReturnType<typeof vi.fn>;
     onCompleted: {
@@ -172,6 +178,12 @@ export function createChromeMock(): ChromeMock {
         removeListener: vi.fn(),
       },
       onDetach: {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      },
+    },
+    webRequest: {
+      onHeadersReceived: {
         addListener: vi.fn(),
         removeListener: vi.fn(),
       },
