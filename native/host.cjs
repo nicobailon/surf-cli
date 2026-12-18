@@ -3648,7 +3648,7 @@ async function startListeners() {
       handler: handleClient,
       onReady: () => {
         if (endpoint) log(`TCP listener listening on ${endpoint.display}`);
-        writeMessage({ type: "HOST_READY" });
+        writeMessage({ type: "HOST_READY", hostVersion: HOST_VERSION });
         log("Sent HOST_READY to extension");
       },
       onFatal: (error) => failStartup(error, endpoint?.display || process.env.SURF_LISTEN || SOCKET_PATH),

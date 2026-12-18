@@ -33,3 +33,93 @@ describe("native port manager", () => {
     expect(onDisconnect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("toolbar health badge", () => {
+  const RED = "#C03647";
+  const AMBER = "#A85B00";
+
+  async function connect(extensionVersion = "2.26.0") {
+    vi.resetModules();
+    const chrome = createChromeMock() as any;
+    (globalThis as any).chrome = chrome;
+    chrome.runtime.getManifest.mockReturnValue({ version: extensionVersion });
+    const port = {
+      postMessage: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    chrome.runtime.connectNative.mockReturnValue(port);
+    const { initNativeMessaging } = await import("../../../src/native/port-manager");
+    initNativeMessaging(vi.fn().mockResolvedValue({}));
+    const receive = port.onMessage.addListener.mock.calls[0][0] as (msg: any) => Promise<void>;
+    const disconnect = port.onDisconnect.addListener.mock.calls[0][0] as () => void;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const badge = () => ({
+      text: chrome.action.setBadgeText.mock.lastCall?.[0].text,
+      color: chrome.action.setBadgeBackgroundColor.mock.lastCall?.[0].color,
+      title: chrome.action.setTitle.mock.lastCall?.[0].title,
+    });
+    return { chrome, receive, disconnect, settle, badge };
+  }
+
+  afterEach(() => {
+    resetChromeMock();
+  });
+
+  it("shows no badge and the title Connected when the host is ready on the same version", async () => {
+    const { receive, settle, badge } = await connect("2.26.0");
+    await receive({ type: "HOST_READY", hostVersion: "2.26.0" });
+    await settle();
+    expect(badge()).toMatchObject({ text: "", title: "Connected" });
+  });
+
+  it("shows a red × when the host goes down, and clears it when the host is back", async () => {
+    const { chrome, receive, disconnect, settle, badge } = await connect("2.26.0");
+    chrome.runtime.lastError = { message: "Native host has exited." };
+    disconnect();
+    await settle();
+    expect(badge()).toEqual({ text: "×", color: RED, title: "Host not running · run surf doctor" });
+    expect(chrome.action.setBadgeTextColor).toHaveBeenLastCalledWith({ color: "#FFFFFF" });
+
+    await receive({ type: "HOST_READY", hostVersion: "2.26.0" });
+    await settle();
+    expect(badge()).toMatchObject({ text: "", title: "Connected" });
+  });
+
+  it("shows the red × when the host is not installed", async () => {
+    const { chrome, disconnect, settle, badge } = await connect();
+    chrome.runtime.lastError = { message: "Specified native messaging host not found." };
+    disconnect();
+    await settle();
+    expect(badge()).toMatchObject({ text: "×", title: "Host not running · run surf doctor" });
+  });
+
+  it("shows an amber ! when the extension is older than the CLI", async () => {
+    const { receive, settle, badge } = await connect("2.9.0");
+    await receive({ type: "HOST_READY", hostVersion: "2.10.0" });
+    await settle();
+    expect(badge()).toEqual({
+      text: "!",
+      color: AMBER,
+      title: "Extension older than CLI · reload Surf",
+    });
+  });
+
+  it("shows an amber ! when the CLI is older than the extension", async () => {
+    const { receive, settle, badge } = await connect("2.27.0");
+    await receive({ type: "HOST_READY", hostVersion: "2.26.0" });
+    await settle();
+    expect(badge()).toEqual({
+      text: "!",
+      color: AMBER,
+      title: "CLI older than extension · run surf update",
+    });
+  });
+
+  it("shows no badge when a host too old to send its version is ready", async () => {
+    const { receive, settle, badge } = await connect("2.27.0");
+    await receive({ type: "HOST_READY" });
+    await settle();
+    expect(badge()).toMatchObject({ text: "", title: "Connected" });
+  });
+});

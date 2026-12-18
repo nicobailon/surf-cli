@@ -779,6 +779,21 @@ setInterval(() => {}, 60_000);
 
   const worker = await workerTarget.worker();
   if (!worker) throw new Error("Could not access the Surf service worker");
+  // The toolbar badge, as the user sees it: none while connected on the same version.
+  const toolbar = () =>
+    worker.evaluate(async () => ({
+      text: await chrome.action.getBadgeText({}),
+      title: await chrome.action.getTitle({}),
+    }));
+  const expectToolbar = async (expected, label) => {
+    let seen;
+    await waitFor(async () => {
+      seen = await toolbar();
+      return seen.text === expected.text && seen.title === expected.title;
+    }, `${label} badge (last seen ${JSON.stringify(seen)})`, 4_000);
+    console.log(`toolbar ${label}: ${JSON.stringify(seen)}`);
+  };
+  await expectToolbar({ text: "", title: "Connected" }, "connected");
   const directText = await worker.evaluate(
     async (tabId) => await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT" }, { frameId: 0 }),
     fixtureTab.id,
@@ -1776,6 +1791,8 @@ setInterval(() => {}, 60_000);
   const matchingHostPid = Number.parseInt(readFileSync(hostPidPath, "utf8"), 10);
   rmSync(hostPidPath);
   await terminateProcess(matchingHostPid, "Surf native host");
+  // The extension retries the host after 5 s; until then its badge says the host is down.
+  await expectToolbar({ text: "×", title: "Host not running · run surf doctor" }, "host down");
   await waitFor(() => existsSync(hostPidPath), "restarted Surf native-host PID", 30_000);
   let skewed;
   await waitFor(async () => {
@@ -1790,6 +1807,7 @@ setInterval(() => {}, 60_000);
   if (skewed.stderr !== expectedSkewLine || skewed.stdout !== tabListBeforeSkew) {
     throw new Error(`version mismatch was not reported as one stderr line: ${JSON.stringify(skewed)}`);
   }
+  await expectToolbar({ text: "!", title: "CLI older than extension · run surf update" }, "versions differ");
 
   // surf update's reload, through the live host: the extension reloads itself from disk and
   // starts a fresh native host, now from the restored wrapper, that the extension greets again.

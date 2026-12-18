@@ -1,4 +1,5 @@
 import { debugLog } from "../utils/debug";
+import { applyHealth } from "./health";
 
 let nativePort: chrome.runtime.Port | null = null;
 let messageHandler: ((msg: any) => Promise<any>) | null = null;
@@ -102,6 +103,11 @@ function connect(): void {
 
       if (msg.type === "HOST_READY") {
         debugLog("Native host ready");
+        applyHealth({
+          connected: true,
+          hostVersion: msg.hostVersion,
+          extensionVersion: chrome.runtime.getManifest().version,
+        }).catch((error) => debugLog("Failed to set toolbar health:", error));
         postExtensionHello(port).catch((error) => debugLog("Failed to refresh extension hello:", error));
         return;
       }
@@ -148,6 +154,9 @@ function connect(): void {
       const wasCurrentPort = nativePort === port;
       if (wasCurrentPort) {
         nativePort = null;
+        applyHealth({ connected: false }).catch((healthError) =>
+          debugLog("Failed to set toolbar health:", healthError),
+        );
         try {
           Promise.resolve(nativeHostDisconnectHandler?.()).catch((cleanupError) => {
             debugLog("Native host disconnect cleanup failed:", cleanupError);
