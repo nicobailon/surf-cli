@@ -13,6 +13,7 @@ type SendToContent = (
 
 export type ArchiveTab = {
   tabId: number;
+  windowId: number;
   index: number;
   url: string;
   title: string;
@@ -29,6 +30,7 @@ const tabUrl = (tab: chrome.tabs.Tab): string => tab.url || tab.pendingUrl || ""
 function describeTab(tab: chrome.tabs.Tab): ArchiveTab {
   return {
     tabId: tab.id as number,
+    windowId: tab.windowId,
     index: tab.index,
     url: tabUrl(tab),
     title: tab.title ?? "",

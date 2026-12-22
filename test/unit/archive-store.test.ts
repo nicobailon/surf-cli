@@ -21,7 +21,11 @@ describe("archive store", () => {
   });
 
   let position = 0;
-  const add = (page: Record<string, unknown>, group: Record<string, unknown> = {}) =>
+  const add = (
+    page: Record<string, unknown>,
+    group: Record<string, unknown> = {},
+    save: Record<string, unknown> = {},
+  ) =>
     store.addPage(
       {
         position: position++,
@@ -31,11 +35,10 @@ describe("archive store", () => {
         text: null,
         textCut: false,
         linkReason: null,
-        savedAt: 1_000,
-        browserId: "browser",
         ...page,
       },
       group,
+      { savedAt: 1_000, browserId: "browser", ...save },
     ) as number;
   const found = (filter: Record<string, unknown>) =>
     store.search({ limit: 20, ...filter }).pages.map((page: { id: number }) => page.id);
@@ -56,9 +59,9 @@ describe("archive store", () => {
 
   it("filters by site with its subdomains, by group and by time, newest first without words", () => {
     const work = { name: "Work" };
-    const a = add({ site: "docs.example.com", savedAt: 100 }, work);
-    const b = add({ site: "example.com", savedAt: 200 }, work);
-    const c = add({ site: "notexample.com", savedAt: 300 });
+    const a = add({ site: "docs.example.com" }, work, { savedAt: 100 });
+    const b = add({ site: "example.com" }, work, { savedAt: 200 });
+    const c = add({ site: "notexample.com" }, {}, { savedAt: 300 });
     expect(found({})).toEqual([c, b, a]);
     expect(found({ site: "example.com" })).toEqual([b, a]);
     expect(found({ groupId: store.groupNamed("Work").id })).toEqual([b, a]);
@@ -174,10 +177,9 @@ describe("archive store", () => {
         title: "",
         text: null,
         linkReason: null,
-        savedAt: 1,
-        browserId: "other",
       },
       {},
+      { savedAt: 1, browserId: "other" },
     );
     second.close();
     expect(found({})).toHaveLength(2);

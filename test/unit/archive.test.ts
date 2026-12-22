@@ -16,6 +16,7 @@ type Page = { text?: string; passwordField?: boolean; tab?: Partial<Tab>; error?
 
 const tab = (tabId: number, url: string, more: Record<string, unknown> = {}): Tab => ({
   tabId,
+  windowId: 3,
   index: tabId,
   url,
   title: `Title ${tabId}`,
@@ -178,11 +179,11 @@ describe("saving tabs to the archive", () => {
   it("closes tabs only after every page is on disk, and never one that failed to save", async () => {
     const { call, sent } = browser([1, 2, 3].map((id) => tab(id, `https://example.com/${id}`)));
     const addPage = store.addPage.bind(store);
-    store.addPage = (page: any, group: any) => {
+    store.addPage = (page: any, group: any, save: any) => {
       if (page.position === 2) {
         throw new Error("database or disk is full");
       }
-      return addPage(page, group);
+      return addPage(page, group, save);
     };
     let onDiskAtClose: string[] = [];
     const watched = async (type: string, fields: object) => {
@@ -296,6 +297,50 @@ describe("saving tabs to the archive", () => {
     expect(second.groups).toEqual(groups);
     expect((await run("save", { group: groups[0].id }, first.call)).groups).toEqual(groups);
     await expect(run("save", { group: "g999" }, first.call)).rejects.toThrow("No group g999");
+  });
+
+  it("records each save apart, with where its tabs were and which of them closed", async () => {
+    const { call } = browser(
+      [
+        tab(1, "https://example.com/1", { groupId: 5 }),
+        tab(2, "https://example.com/2"),
+        tab(3, "https://example.com/3"),
+      ],
+      {},
+      {
+        groups: [{ id: 5, title: "Pricing", color: "blue" }],
+        kept: [{ tabId: 3, reason: "it moved" }],
+      },
+    );
+    const closing: number[] = [];
+    const watched = async (type: string, fields: object) => {
+      if (type === "ARCHIVE_CLOSE_TABS") {
+        closing.push(...stored().map((page: any) => page.closed));
+      }
+      return call(type, fields);
+    };
+    await run("save", { group: "Research", close: true }, watched);
+    // Known before the browser is asked, so a host that stops there can still bring them back.
+    expect(closing).toEqual([1, 1, 1]);
+    const first = stored();
+    expect(first).toMatchObject([
+      {
+        window_id: 3,
+        position: 1,
+        tab_group_id: 5,
+        tab_group_name: "Pricing",
+        tab_group_color: "blue",
+        closed: 1,
+      },
+      { position: 2, tab_group_id: null, closed: 1 },
+      { position: 3, closed: 0 },
+    ]);
+    expect(new Set(first.map((page: any) => page.save_id)).size).toBe(1);
+
+    await run("save", { group: "Research" }, call);
+    const all = stored();
+    expect(new Set(all.map((page: any) => page.group_id)).size).toBe(1);
+    expect(new Set(all.map((page: any) => page.save_id)).size).toBe(2);
   });
 
   it("says what a save would do without saving, reading or closing", async () => {

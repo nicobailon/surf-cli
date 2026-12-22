@@ -133,7 +133,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
   }
 
   /** The tab's page as it is saved, or { skip } when what is there now may not be. */
-  async function readPage(tab, rules, savedAt, { call, signal }) {
+  async function readPage(tab, rules, { call, signal }) {
     let page = tab;
     let rule = pageRule(tab, rules);
     let text = null;
@@ -159,9 +159,8 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
       text: saved.text,
       textCut: saved.cut,
       linkReason: rule.link ?? null,
+      windowId: tab.windowId,
       position: tab.index,
-      savedAt,
-      browserId: browserId(),
     };
   }
 
@@ -182,22 +181,23 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
       };
     }
 
-    const savedAt = now();
+    const thisSave = { savedAt: now(), browserId: browserId() };
     const loose = { name: null };
+    const tabGroups = new Map(listed.groups.map((group) => [group.id, group]));
     const groups = new Map(listed.groups.map((group) => [group.id, { name: group.title || null, color: group.color }]));
     const pages = [];
     const queue = [...listed.tabs];
     await Promise.all(Array.from({ length: READS_AT_ONCE }, async () => {
       for (let tab = queue.shift(); tab; tab = queue.shift()) {
         throwIfAborted(signal);
-        const page = await readPage(tab, rules, savedAt, { call, signal });
+        const page = await readPage(tab, rules, { call, signal });
         if (page.skip) {
           kept.push({ tabId: tab.tabId, reason: page.skip });
           continue;
         }
         const group = named ?? groups.get(tab.groupId) ?? loose;
         try {
-          const id = store().addPage(page, group);
+          const id = store().addPage({ ...page, tabGroup: tabGroups.get(tab.groupId) }, group, thisSave);
           pages.push({ id, tabId: tab.tabId, page, group, closed: false });
         } catch (error) {
           kept.push({ tabId: tab.tabId, reason: `it could not be saved: ${error.message}` });
@@ -209,7 +209,10 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     let closeError;
     if (close && pages.length > 0) {
       throwIfAborted(signal);
+      const pageIds = pages.map(({ id }) => id);
       try {
+        // Noted before the tabs close: a host that stops in between still knows which to bring back.
+        store().setClosed(pageIds, true);
         // A hash, because a message to the extension may be 1 MB at most and addresses can be long.
         const reply = await call("ARCHIVE_CLOSE_TABS", {
           tabs: pages.map(({ tabId, page }) => ({ tabId, urlHash: crypto.createHash("sha256").update(page.url).digest("hex") })),
@@ -219,6 +222,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
           entry.closed = !open.has(entry.tabId);
           entry.openReason = open.get(entry.tabId);
         }
+        store().setClosed(pages.filter((entry) => !entry.closed).map(({ id }) => id), false);
       } catch (error) {
         throwIfAborted(signal);
         closeError = error.message;

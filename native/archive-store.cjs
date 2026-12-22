@@ -9,6 +9,11 @@ const SCHEMA_VERSION = 1;
 
 // AUTOINCREMENT: a forgotten page's id is never given to another page.
 const SCHEMA = `
+  CREATE TABLE saves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    saved_at INTEGER NOT NULL,
+    browser_id TEXT
+  );
   CREATE TABLE groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT,
@@ -17,19 +22,24 @@ const SCHEMA = `
   );
   CREATE TABLE pages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    save_id INTEGER NOT NULL REFERENCES saves(id),
     group_id INTEGER NOT NULL REFERENCES groups(id),
-    position INTEGER NOT NULL,
     url TEXT NOT NULL,
     site TEXT,
     title TEXT NOT NULL,
     text TEXT,
     text_cut INTEGER NOT NULL DEFAULT 0,
     link_reason TEXT,
-    saved_at INTEGER NOT NULL,
-    browser_id TEXT
+    -- Where the tab was, whatever archive group it went to, so one save can be taken back.
+    window_id INTEGER,
+    position INTEGER NOT NULL,
+    tab_group_id INTEGER,
+    tab_group_name TEXT,
+    tab_group_color TEXT,
+    closed INTEGER NOT NULL DEFAULT 0
   );
-  CREATE INDEX pages_by_group ON pages(group_id, position);
-  CREATE INDEX pages_by_time ON pages(saved_at);
+  CREATE INDEX pages_by_group ON pages(group_id);
+  CREATE INDEX pages_by_save ON pages(save_id);
   CREATE VIRTUAL TABLE page_index USING fts5(title, url, text, content='pages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
   INSERT INTO page_index(page_index, rank) VALUES ('secure-delete', 1);
   CREATE TRIGGER pages_added AFTER INSERT ON pages BEGIN
@@ -58,6 +68,8 @@ function matchQuery(text) {
   if (terms.length === 0) throw new Error("search needs a word or a number to look for");
   return terms.map((term) => `"${term.text}"${term.prefix ? "*" : ""}`).join(" ");
 }
+
+const JOINED = "pages JOIN groups ON groups.id = group_id JOIN saves ON saves.id = save_id";
 
 class ArchiveStore {
   constructor(root = getPrivateStateRoot()) {
@@ -99,20 +111,39 @@ class ArchiveStore {
   }
 
   /**
-   * Saves one page and returns its id once SQLite has it on disk. A group without an id, or one
-   * forgotten since, is made with the page, and gets its id then.
+   * Saves one page and returns its id once SQLite has it on disk. The save and the group are made
+   * with their first page, or again if they were forgotten since, and get their ids then.
    */
-  addPage(page, group) {
-    const { pageId, groupId } = this.#transaction(() => {
-      const groupId = group.id && this.group(group.id) ? group.id : Number(this.db.prepare("INSERT INTO groups (name, color, created_at) VALUES (?, ?, ?)")
-        .run(group.name ?? null, group.color ?? null, page.savedAt).lastInsertRowid);
-      const pageId = Number(this.db.prepare(`INSERT INTO pages (group_id, position, url, site, title, text, text_cut, link_reason, saved_at, browser_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(groupId, page.position, page.url, page.site, page.title, page.text, page.textCut ? 1 : 0, page.linkReason, page.savedAt, page.browserId).lastInsertRowid);
-      return { pageId, groupId };
+  addPage(page, group, save) {
+    const insert = (table, row) => {
+      const columns = Object.keys(row);
+      return Number(this.db.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+        .run(...Object.values(row)).lastInsertRowid);
+    };
+    const exists = (table, id) => id !== undefined && this.db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id) !== undefined;
+    const ids = this.#transaction(() => {
+      const saveId = exists("saves", save.id) ? save.id : insert("saves", { saved_at: save.savedAt, browser_id: save.browserId });
+      const groupId = exists("groups", group.id) ? group.id
+        : insert("groups", { name: group.name ?? null, color: group.color ?? null, created_at: save.savedAt });
+      const pageId = insert("pages", {
+        save_id: saveId, group_id: groupId,
+        url: page.url, site: page.site, title: page.title, text: page.text, text_cut: page.textCut ? 1 : 0, link_reason: page.linkReason,
+        window_id: page.windowId ?? null, position: page.position,
+        tab_group_id: page.tabGroup?.id ?? null, tab_group_name: page.tabGroup?.title ?? null, tab_group_color: page.tabGroup?.color ?? null,
+      });
+      return { saveId, groupId, pageId };
     });
-    group.id = groupId;
-    return pageId;
+    save.id = ids.saveId;
+    group.id = ids.groupId;
+    return ids.pageId;
+  }
+
+  /** Records which saved pages' tabs were closed, or (closed false) turned out to be open still. */
+  setClosed(ids, closed) {
+    this.#transaction(() => {
+      const update = this.db.prepare("UPDATE pages SET closed = ? WHERE id = ?");
+      for (const id of ids) update.run(closed ? 1 : 0, id);
+    });
   }
 
   group(id) {
@@ -125,13 +156,13 @@ class ArchiveStore {
 
   /** A page with its whole text. */
   page(id) {
-    return this.db.prepare("SELECT pages.*, groups.name AS group_name FROM pages JOIN groups ON groups.id = group_id WHERE pages.id = ?").get(id);
+    return this.db.prepare(`SELECT pages.*, groups.name AS group_name, saved_at, browser_id FROM ${JOINED} WHERE pages.id = ?`).get(id);
   }
 
   /** A group's pages without their text, each save's in tab order. */
   groupPages(id) {
     return this.db.prepare(`SELECT pages.id, group_id, groups.name AS group_name, url, title, text IS NOT NULL AS has_text, link_reason, saved_at, browser_id
-      FROM pages JOIN groups ON groups.id = group_id WHERE group_id = ? ORDER BY saved_at, position, pages.id`).all(id);
+      FROM ${JOINED} WHERE group_id = ? ORDER BY save_id, position, pages.id`).all(id);
   }
 
   /**
@@ -161,7 +192,7 @@ class ArchiveStore {
       where.push("saved_at < ?");
       values.push(before);
     }
-    const from = `FROM pages JOIN groups ON groups.id = group_id${query === undefined ? "" : " JOIN page_index ON page_index.rowid = pages.id"}
+    const from = `FROM ${JOINED}${query === undefined ? "" : " JOIN page_index ON page_index.rowid = pages.id"}
       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}`;
     const excerpt = query === undefined ? "substr(pages.text, 1, 240)" : "snippet(page_index, 2, char(2), char(3), '…', 32)";
     const order = query === undefined ? "saved_at DESC, pages.id DESC" : "bm25(page_index, 8, 2, 1), saved_at DESC";
@@ -173,7 +204,7 @@ class ArchiveStore {
 
   /**
    * Deletes pages by id and by site (with its subdomains), or only their text, and returns how
-   * many it changed. A group goes with its last page.
+   * many it changed. A group and a save go with their last page.
    */
   forget({ ids = [], site, textOnly = false }) {
     const change = textOnly
@@ -186,7 +217,7 @@ class ArchiveStore {
       if (site !== undefined) {
         changed += Number(this.db.prepare(`${change} (site = ? OR substr(site, -length(?) - 1) = '.' || ?)`).run(site, site, site).changes);
       }
-      this.db.exec("DELETE FROM groups WHERE id NOT IN (SELECT group_id FROM pages)");
+      this.db.exec("DELETE FROM groups WHERE id NOT IN (SELECT group_id FROM pages); DELETE FROM saves WHERE id NOT IN (SELECT save_id FROM pages)");
       return changed;
     });
   }
