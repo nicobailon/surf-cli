@@ -561,6 +561,9 @@ describe("organising the archive and undoing a save", () => {
       close: (id: number) => {
         open = open.filter((item) => item.tabId !== id);
       },
+      change: (edit: (item: Tab) => object) => {
+        open = open.map((item) => ({ ...item, ...edit(item) }));
+      },
     };
   }
   const run = (command: string, args: object, call?: unknown) =>
@@ -592,7 +595,13 @@ describe("organising the archive and undoing a save", () => {
       [1, 2, 3].map((id) => ({ url: url(id), windowId: 3, index: id })),
     );
     expect(browser.sent("ARCHIVE_GROUP_TABS")).toEqual([
-      { groupTabIds: [101, 103], title: "Pricing", color: "blue", joinGroupId: 5 },
+      {
+        groupTabIds: [101, 103],
+        openTabIds: [],
+        title: "Pricing",
+        color: "blue",
+        joinGroupId: 5,
+      },
     ]);
     expect(await saved()).toHaveLength(4);
   });
@@ -617,19 +626,64 @@ describe("organising the archive and undoing a save", () => {
     };
     const { closeError } = await run("save", { close: true }, browser.call);
     expect(closeError).toContain("Timeout");
-    // Tab ids change when the browser restarts; the address in the same window still finds the tab.
-    const listTabs = browser.replies.LIST_TABS;
-    browser.replies.LIST_TABS = (fields) => ({
-      tabs: (listTabs(fields) as { tabs: any[] }).tabs.map((item) => ({
-        ...item,
-        id: item.id === 2 ? 72 : item.id,
-      })),
-    });
     expect(await run("undo", {}, browser.call)).toMatchObject({
       reopened: ["a1"],
       stillOpen: ["a2", "a3"],
     });
     expect(browser.urls().sort()).toEqual([url(1), url(2), url(3)]);
+  });
+
+  // A save whose close failed, with what the user or the browser did next.
+  async function unconfirmed(tabs: Tab[], next: (browser: ReturnType<typeof liveBrowser>) => void) {
+    const browser = liveBrowser(tabs, pricing);
+    browser.replies.ARCHIVE_CLOSE_TABS = () => {
+      throw new Error("Timeout waiting for extension");
+    };
+    await run("save", { close: true }, browser.call);
+    next(browser);
+    return { browser, result: await run("undo", {}, browser.call) };
+  }
+
+  it("finds the tabs again after a browser restart, which gives tabs and windows new ids", async () => {
+    const { browser, result } = await unconfirmed(three(), ({ close, change }) => {
+      close(3);
+      change((item) => ({ tabId: item.tabId + 70, windowId: 40 }));
+    });
+    expect(result).toMatchObject({ reopened: ["a3"], stillOpen: ["a1", "a2"] });
+    // The one that did close opens beside them, in their tab group.
+    expect(browser.sent("ARCHIVE_OPEN_TAB")).toEqual([{ url: url(3), windowId: 40 }]);
+    expect(browser.sent("ARCHIVE_GROUP_TABS")).toMatchObject([
+      { groupTabIds: [101], openTabIds: [71] },
+    ]);
+  });
+
+  it("takes no other tab for one it saved: a page moved on, or its address in another open window", async () => {
+    const { browser, result } = await unconfirmed(
+      [tab(1, url(1)), tab(2, url(2)), tab(3, url(3))],
+      ({ change }) =>
+        change((item) => {
+          if (item.tabId === 1) {
+            return { url: "https://example.com/moved-on" };
+          }
+          return item.tabId === 2 ? { tabId: 90, windowId: 4 } : {};
+        }),
+    );
+    expect(result).toMatchObject({ reopened: ["a1", "a2"], stillOpen: ["a3"] });
+    expect(browser.urls()).toHaveLength(5);
+  });
+
+  it("tells two saved tabs with the same address apart", async () => {
+    const twins = [tab(1, url(1), { groupId: 5 }), tab(2, url(1))];
+    const { browser, result } = await unconfirmed(twins, ({ close }) => close(1));
+    expect(result).toMatchObject({ reopened: ["a1"], stillOpen: ["a2"] });
+    expect(browser.sent("ARCHIVE_GROUP_TABS")).toMatchObject([{ groupTabIds: [101] }]);
+
+    // With new ids for both, each open tab still stands for one page only.
+    const both = await unconfirmed(twins, ({ close, change }) => {
+      close(1);
+      change(() => ({ tabId: 80 }));
+    });
+    expect([both.result.reopened.length, both.result.stillOpen.length]).toEqual([1, 1]);
   });
 
   it("reopens a tab it closed even when another tab shows the same address", async () => {
@@ -642,7 +696,10 @@ describe("organising the archive and undoing a save", () => {
   });
 
   it("retries only the tabs that failed to reopen", async () => {
-    const browser = liveBrowser(three());
+    const browser = liveBrowser(
+      [1, 2, 3].map((id) => tab(id, url(id), { groupId: 5 })),
+      pricing,
+    );
     await run("save", { close: true }, browser.call);
     const openTab = browser.replies.ARCHIVE_OPEN_TAB;
     browser.replies.ARCHIVE_OPEN_TAB = (fields) => {
@@ -657,6 +714,12 @@ describe("organising the archive and undoing a save", () => {
     });
     browser.replies.ARCHIVE_OPEN_TAB = openTab;
     expect(await run("undo", {}, browser.call)).toMatchObject({ reopened: ["a2"], failed: [] });
+    // It joins the others, in the window and the tab group that were made for them.
+    expect(browser.sent("ARCHIVE_OPEN_TAB").at(-1)).toEqual({ url: url(2), windowId: 51 });
+    expect(browser.sent("ARCHIVE_GROUP_TABS").at(-1)).toMatchObject({
+      groupTabIds: [103],
+      openTabIds: [101, 102],
+    });
     expect(browser.urls().sort()).toEqual([url(1), url(2), url(3)]);
   });
 
@@ -681,6 +744,18 @@ describe("organising the archive and undoing a save", () => {
     ]);
     expect([first.status, second.status]).toEqual(["fulfilled", "rejected"]);
     expect(browser.urls()).toHaveLength(3);
+  });
+
+  it("forgets the rest of the pages an undo names when one is gone already", async () => {
+    const browser = liveBrowser(three());
+    await run("save", {}, browser.call);
+    await run("forget", { ids: ["a1"] });
+    expect(await run("forget", { ids: ["a1", "a2", "a3"] })).toEqual({
+      forgotten: 2,
+      what: "page",
+      missing: ["a1"],
+    });
+    await expect(run("forget", { ids: ["a1"] })).rejects.toThrow("No page a1 in the archive");
   });
 
   it("has nothing to undo when no save closed tabs in this browser", async () => {
@@ -826,7 +901,7 @@ describe("what the user's icon and archive page get", () => {
   });
 
   it("keeps a page of results under the 1 MB a message to the extension may be", async () => {
-    const long = (id: number) => `https://example.com/${id}?q=${"漢".repeat(30_000)}`;
+    const long = (id: number) => `https://example.com/${id}?q=${"x".repeat(30_000)}`;
     const tabs = Array.from({ length: 150 }, (_, index) =>
       tab(index + 1, long(index), { title: "漢".repeat(2000), groupId: 5 }),
     );
@@ -838,15 +913,15 @@ describe("what the user's icon and archive page get", () => {
     for (let id = 1; id <= 100; id++) {
       await asUser("move", { ids: [`a${id}`], group: `${"漢".repeat(197)}${id}` });
     }
-    const found = await asUser("search", {});
-    for (const { id } of found.pages) {
+    const ids = tabs.map((_, index) => `a${index + 1}`);
+    for (const id of ids) {
       await asUser("note", { id, text: "漢".repeat(2000) });
-      await asUser("tag", {
-        ids: [id],
-        add: Array.from({ length: 20 }, (_, n) => "漢".repeat(48) + n),
-      });
     }
-    const reply = await asUser("search", { limit: 100 });
+    const add = Array.from({ length: 20 }, (_, n) => "漢".repeat(48) + n);
+    // The tags of every page ticked would be a long answer too.
+    expect(await asUser("tag", { ids, add })).toEqual({ tagged: 150 });
+    // With words to find, excerpts are at their longest.
+    const reply = await asUser("search", { query: "漢字", limit: 100 });
     expect(reply.pages).toHaveLength(50);
     // The page may not use a cut address as a link.
     expect(reply.pages[0].urlCut).toBe(true);

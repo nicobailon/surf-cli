@@ -162,7 +162,10 @@ const FORMATS = {
       ...failed.map(({ id, reason }) => `  ${id} failed: ${reason}`),
     ].join("\n");
   },
-  forget: ({ forgotten, what }) => (what === "text" ? `Forgot the text of ${count(forgotten, "page")}; the link and title stay` : `Forgot ${count(forgotten, "page")}`),
+  forget: ({ forgotten, what, missing = [] }) => [
+    what === "text" ? `Forgot the text of ${count(forgotten, "page")}; the link and title stay` : `Forgot ${count(forgotten, "page")}`,
+    ...(missing.length > 0 ? [`Not in the archive: ${missing.join(" ")}`] : []),
+  ].join("\n"),
   tag: ({ pages }) => pages.map(({ id, tags }) => `${id}  ${tags.length > 0 ? tags.join(", ") : "no tags"}`).join("\n"),
   note: ({ id, note }) => (note ? `${id} has the note ${JSON.stringify(note)}` : `${id} has no note`),
   move: ({ moved, group }) => `Moved ${count(moved, "page")} to ${groupLabel(group)}`,

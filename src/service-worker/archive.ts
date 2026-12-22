@@ -235,24 +235,41 @@ export async function openArchiveTab({
   return { openedTabId: tab.id, openedWindowId: tab.windowId };
 }
 
-/** Puts tabs in a tab group: the one they came from (joinGroupId) if it is still there, else a new one. */
+/**
+ * Puts tabs just opened (groupTabIds) in a tab group, with those of the group's tabs that were open
+ * already (openTabIds) and have no group now. The group is the one they came from (joinGroupId), or
+ * the one its open tabs are in, if that has the same name and window; else a new one.
+ */
 export async function groupArchiveTabs({
   groupTabIds,
+  openTabIds = [],
   title,
   color,
   joinGroupId,
 }: {
   joinGroupId?: number;
   groupTabIds: number[];
+  openTabIds?: number[];
   title: string;
   color: `${chrome.tabGroups.Color}`;
 }): Promise<{ success: true }> {
-  const tabIds = groupTabIds as [number, ...number[]];
-  const { windowId } = await chrome.tabs.get(tabIds[0]);
-  const old = joinGroupId === undefined ? null : await chrome.tabGroups.get(joinGroupId).catch(() => null);
-  if (old && old.windowId === windowId && (old.title ?? "") === title) {
-    await chrome.tabs.group({ tabIds, groupId: old.id });
-    return { success: true };
+  const tabsOf = async (ids: number[]) =>
+    (await Promise.all(ids.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((tab) => tab !== null);
+  const opened = await tabsOf(groupTabIds);
+  const open = await tabsOf(openTabIds);
+  const windowId = (opened[0] ?? open[0])?.windowId;
+  const loose = open.filter(
+    (tab) => tab.windowId === windowId && tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE,
+  );
+  const tabIds = [...opened, ...loose].map((tab) => tab.id as number) as [number, ...number[]];
+  if (tabIds.length === 0) return { success: true };
+  for (const id of new Set([joinGroupId, ...open.map((tab) => tab.groupId)])) {
+    if (id === undefined || id === chrome.tabGroups.TAB_GROUP_ID_NONE) continue;
+    const old = await chrome.tabGroups.get(id).catch(() => null);
+    if (old && old.windowId === windowId && (old.title ?? "") === title) {
+      await chrome.tabs.group({ tabIds, groupId: old.id });
+      return { success: true };
+    }
   }
   const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
   await chrome.tabGroups.update(groupId, { title, color });

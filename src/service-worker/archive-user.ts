@@ -9,7 +9,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const LONG_REQUEST_TIMEOUT_MS = 10 * 60_000;
 
 async function askHost(command: string, args: object): Promise<any> {
-  const slow = command === "save" || command === "restore";
+  const slow = ["save", "restore", "undo"].includes(command);
   const reply = await sendToNativeHost(
     { type: "ARCHIVE_REQUEST", command, args },
     slow ? LONG_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS,

@@ -395,8 +395,14 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
 
   function forget({ ids = [], site, textOnly }) {
     if (ids.length === 0 && site === undefined) throw new Error("name what to forget: a page (a12), a group (g4) or --site <host>");
-    const changed = store().forget({ ids: pagesFor(ids), site: site === undefined ? undefined : siteName(site), textOnly: textOnly === true });
-    return { forgotten: changed, what: textOnly ? "text" : "page" };
+    // Some of the pages an undo names may be forgotten by now; the others still go.
+    const missing = ids.filter((value) => {
+      const { kind, id } = parseId(value);
+      return !(kind === "group" ? store().group(id) : store().page(id));
+    });
+    const pages = pagesFor(missing.length < ids.length ? ids.filter((id) => !missing.includes(id)) : ids);
+    const changed = store().forget({ ids: pages, site: site === undefined ? undefined : siteName(site), textOnly: textOnly === true });
+    return { forgotten: changed, what: textOnly ? "text" : "page", ...(missing.length > 0 ? { missing } : {}) };
   }
 
   function tag({ ids, add = [], remove = [] }) {
@@ -412,6 +418,9 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     store().tag(pages, { add: adding, remove: removing });
     return { pages: pages.map((id) => ({ id: `a${id}`, tags: JSON.parse(store().page(id).tags) })) };
   }
+
+  /** A count: the tags of hundreds of ticked pages could pass the 1 MB a message may be. */
+  const tagForUser = (args) => ({ tagged: tag(args).pages.length });
 
   function note({ id, text }) {
     const { kind, id: page } = parseId(id);
@@ -445,48 +454,70 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     }
   }
 
-  async function reopenClosed(chosen, { call, signal }) {
-    const closed = store().savePages(chosen.id).filter((page) => page.closed);
-    if (closed.length === 0) throw new Error("Nothing is left to undo: the tabs of the last save that closed any are open again, or its pages were forgotten");
-    const { tabs } = await call("LIST_TABS", {}, 10_000);
-    // The tab a page came from, when it is open after all. A close the browser never confirmed may not
-    // have happened, and tab ids change with a browser restart, so then the address will do too.
-    const takeOpenTab = (page) => {
-      const sameTab = tabs.findIndex((tab) => tab.id === page.tab_id && tab.url === page.url);
-      const at = sameTab >= 0 || page.closed === CLOSED ? sameTab : tabs.findIndex((tab) => tab.windowId === page.window_id && tab.url === page.url);
-      return at < 0 ? undefined : tabs.splice(at, 1)[0].id;
+  /**
+   * The tabs of a save's pages that are open now, by page. A tab is known by its id and address. A
+   * close the browser never confirmed may not have happened, and a browser restart gives tabs and
+   * windows new ids: then a tab with the address will do, in the page's window or, if that is gone, in any.
+   */
+  function openTabsOf(pages, tabs) {
+    const free = [...tabs];
+    const windows = new Set(tabs.map((tab) => tab.windowId));
+    const open = new Map();
+    const match = (page, matches) => {
+      const at = free.findIndex((tab) => tab.url === page.url && matches(tab));
+      if (at >= 0) open.set(page.id, free.splice(at, 1)[0]);
     };
-    // A window that is gone is replaced by a new one, which its first tab opens.
-    const windows = new Map(tabs.map((tab) => [tab.windowId, tab.windowId]));
-    const result = { save: `s${chosen.id}`, savedAt: new Date(chosen.saved_at).toISOString(), reopened: [], stillOpen: [], failed: [] };
-    const tabGroups = new Map();
-    for (const page of closed) {
-      throwIfAborted(signal);
-      const id = `a${page.id}`;
-      const openTab = takeOpenTab(page);
-      if (openTab !== undefined) {
-        store().setReopened(page.id, openTab);
-        result.stillOpen.push(id);
-        continue;
-      }
-      try {
-        const windowId = windows.get(page.window_id);
-        const tab = await call("ARCHIVE_OPEN_TAB", { url: page.url, ...(windowId === undefined ? { newWindow: true } : { windowId }), ...(windowId === page.window_id ? { index: page.position } : {}) }, 15_000);
-        store().setReopened(page.id, tab.openedTabId);
-        windows.set(page.window_id, windowId ?? tab.openedWindowId);
-        result.reopened.push(id);
-        if (page.tab_group_id !== null) {
-          const group = tabGroups.get(page.tab_group_id) ?? { page, tabIds: [] };
-          group.tabIds.push(tab.openedTabId);
-          tabGroups.set(page.tab_group_id, group);
-        }
-      } catch (error) {
-        throwIfAborted(signal);
-        result.failed.push({ id, reason: error.message });
-      }
+    for (const page of pages) match(page, (tab) => tab.id === page.tab_id);
+    for (const page of pages) {
+      if (page.closed === CLOSING && !open.has(page.id)) match(page, (tab) => tab.windowId === page.window_id || !windows.has(page.window_id));
     }
-    for (const [groupId, { page, tabIds }] of tabGroups) {
-      await call("ARCHIVE_GROUP_TABS", { groupTabIds: tabIds, title: page.tab_group_name ?? "", color: page.tab_group_color, joinGroupId: groupId }, 10_000)
+    return open;
+  }
+
+  async function reopenClosed(chosen, { call, signal }) {
+    const pages = store().savePages(chosen.id);
+    if (!pages.some((page) => page.closed)) throw new Error("Nothing is left to undo: the tabs of the last save that closed any are open again, or its pages were forgotten");
+    const { tabs } = await call("LIST_TABS", {}, 10_000);
+    const openTabs = openTabsOf(pages, tabs);
+    // A window that is gone is replaced by the one its other tabs are in, else by a new one.
+    const windows = new Map(tabs.map((tab) => [tab.windowId, tab.windowId]));
+    const tabGroups = new Map();
+    for (const page of pages) {
+      const tab = openTabs.get(page.id);
+      if (tab && !windows.has(page.window_id)) windows.set(page.window_id, tab.windowId);
+      if (page.tab_group_id !== null && !tabGroups.has(page.tab_group_id)) tabGroups.set(page.tab_group_id, { page, opened: [], open: [], changed: false });
+    }
+    const result = { save: `s${chosen.id}`, savedAt: new Date(chosen.saved_at).toISOString(), reopened: [], stillOpen: [], failed: [] };
+    for (const page of pages) {
+      const id = `a${page.id}`;
+      const group = tabGroups.get(page.tab_group_id);
+      const openTab = openTabs.get(page.id);
+      if (openTab) {
+        group?.open.push(openTab.id);
+        if (!page.closed) continue;
+        store().setReopened(page.id, openTab.id);
+        result.stillOpen.push(id);
+      } else {
+        if (!page.closed) continue;
+        throwIfAborted(signal);
+        try {
+          const windowId = windows.get(page.window_id);
+          const tab = await call("ARCHIVE_OPEN_TAB", { url: page.url, ...(windowId === undefined ? { newWindow: true } : { windowId }), ...(windowId === page.window_id ? { index: page.position } : {}) }, 15_000);
+          store().setReopened(page.id, tab.openedTabId);
+          windows.set(page.window_id, windowId ?? tab.openedWindowId);
+          result.reopened.push(id);
+          group?.opened.push(tab.openedTabId);
+        } catch (error) {
+          throwIfAborted(signal);
+          result.failed.push({ id, reason: error.message });
+          continue;
+        }
+      }
+      if (group) group.changed = true;
+    }
+    for (const [groupId, { page, opened, open, changed }] of tabGroups) {
+      if (!changed) continue;
+      await call("ARCHIVE_GROUP_TABS", { groupTabIds: opened, openTabIds: open, title: page.tab_group_name ?? "", color: page.tab_group_color, joinGroupId: groupId }, 10_000)
         .catch((error) => result.failed.push({ reason: `the tab group ${JSON.stringify(page.tab_group_name ?? "")} didn't come back: ${error.message}` }));
     }
     return result;
@@ -548,7 +579,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
   }
 
   const commands = { save, search, show, restore, forget, tag, note, move, undo, private: linksOnly };
-  const userCommands = { save: saveForUser, search: searchForUser, restore, forget, tag, note, move, undo: undoForUser };
+  const userCommands = { save: saveForUser, search: searchForUser, restore, forget, tag: tagForUser, note, move, undo: undoForUser };
   return {
     /** Runs a command the archive page or the toolbar icon asks for. */
     async runForUser(name, args, context) {

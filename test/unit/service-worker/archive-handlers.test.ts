@@ -174,6 +174,27 @@ describe("tab archive messages from the host", () => {
     );
   });
 
+  it("joins reopened tabs to the group the others are in now, with those that lost theirs", async () => {
+    const { chrome, dispatch } = await browserWith([
+      { id: 1, url: "https://a.test/", windowId: 4 },
+      { id: 2, url: "https://b.test/", windowId: 4, groupId: 8 },
+      { id: 3, url: "https://c.test/", windowId: 4, groupId: -1 },
+      { id: 4, url: "https://d.test/", windowId: 9, groupId: -1 },
+    ]);
+    chrome.tabGroups.get.mockImplementation(async (id: number) => {
+      if (id !== 8) {
+        throw new Error(`No group with id: ${id}.`);
+      }
+      return { id, title: "Work", windowId: 4 };
+    });
+    const group = { type: "ARCHIVE_GROUP_TABS", title: "Work", color: "blue", joinGroupId: 5 };
+    await dispatch({ ...group, groupTabIds: [1], openTabIds: [2, 3, 4] });
+    expect(chrome.tabs.group.mock.calls).toEqual([[{ tabIds: [1, 3], groupId: 8 }]]);
+    // All of them are in their group: nothing to do.
+    await dispatch({ ...group, groupTabIds: [], openTabIds: [2] });
+    expect(chrome.tabs.group).toHaveBeenCalledTimes(1);
+  });
+
   it("puts reopened tabs back in the group they left, or in a new one when it is gone", async () => {
     const { chrome, dispatch } = await browserWith([{ id: 1, url: "https://a.test/" }]);
     const group = { type: "ARCHIVE_GROUP_TABS", groupTabIds: [1], title: "Work", color: "blue" };

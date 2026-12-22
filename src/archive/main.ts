@@ -187,10 +187,13 @@ const lineField = (list: string, maxLength: number) => {
   return field;
 };
 
-/** Changes the archive and shows the result, in a list as long as the one there was. */
-async function change(command: string, args: object): Promise<void> {
+/**
+ * Changes the archive and shows the result, in a list as long as the one there was. The keyboard's
+ * focus goes to `next` when the button pressed goes with the change.
+ */
+async function change(command: string, args: object, next?: string): Promise<void> {
   await ask(command, args);
-  await search(0, shown.length);
+  await search(0, shown.length, next);
 }
 
 async function changeSelected(command: string, args: object): Promise<void> {
@@ -198,6 +201,8 @@ async function changeSelected(command: string, args: object): Promise<void> {
   await ask(command, { ids, ...args });
   selected.clear();
   await search(0, shown.length);
+  // The same answer draws nothing, as when the pages had the tag already.
+  drawSelection();
   // The button that was pressed is disabled now, which takes the keyboard's focus from it.
   results.focus({ preventScroll: true });
 }
@@ -266,7 +271,7 @@ function tagChip(page: SavedPage, name: string): HTMLElement {
   });
   const remove = action(
     "×",
-    () => change("tag", { ids: [page.id], remove: [name] }),
+    () => change("tag", { ids: [page.id], remove: [name] }, `note ${page.id}`),
     "",
     `untag ${page.id} ${name}`,
   );
@@ -512,7 +517,7 @@ function render(reply: SearchReply): void {
 }
 
 /** Lists the pages that match, from the start or, for "Show more", from offset on: at least `atLeast` of them, if there are. */
-async function search(offset = 0, atLeast = 0): Promise<void> {
+async function search(offset = 0, atLeast = 0, focus?: string): Promise<void> {
   const number = ++latestSearch;
   const filters = {
     query: searchBox.value.trim() || undefined,
@@ -542,7 +547,7 @@ async function search(offset = 0, atLeast = 0): Promise<void> {
   shown = [...listed.values()];
   total = reply.total;
   // After "Show more", the keyboard goes on from the first page it added.
-  const next = offset > 0 && first ? `open ${first.id}` : undefined;
+  const next = offset > 0 && first ? `open ${first.id}` : focus;
   keepFocus(() => render(reply), next);
 }
 

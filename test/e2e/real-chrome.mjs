@@ -2069,6 +2069,12 @@ setInterval(() => {}, 60_000);
   await archivePage.type("#write input", "E2E tag");
   await archivePage.keyboard.press("Enter");
   await waitFor(async () => (await archiveText("#tags")).includes("e2e tag"), "the archive page's tag");
+  // The same tag again changes nothing, and still unticks the page.
+  await archivePage.click(".pages input[type=checkbox]");
+  await pressOnArchivePage("Add tag");
+  await archivePage.type("#write input", "e2e tag");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(() => archivePage.evaluate(() => document.querySelector("#move").disabled && !document.querySelector(".pages input:checked")), "the page to be unticked");
   await archivePage.click(".pages input[type=checkbox]");
   await pressOnArchivePage("Move to");
   await archivePage.type("#write input", "E2E group");
@@ -2078,6 +2084,15 @@ setInterval(() => {}, 60_000);
   if (organised.total !== 1 || organised.pages[0].group.name !== "E2E group") {
     throw new Error(`the archive page did not tag and move a page: ${JSON.stringify(organised)}`);
   }
+  // Removing the tag by its × leaves the keyboard on the same page.
+  const focusAfterUntag = await archivePage.evaluate(async () => {
+    const button = document.querySelector('[data-key^="untag "]');
+    button.focus();
+    button.click();
+    while (document.querySelector('[data-key^="untag "]')) await new Promise((done) => setTimeout(done, 50));
+    return [document.activeElement.dataset.key, `note ${button.dataset.key.split(" ")[1]}`];
+  });
+  if (focusAfterUntag[0] !== focusAfterUntag[1]) throw new Error(`removing a tag lost the keyboard's place: ${focusAfterUntag}`);
   await archivePage.type("#search", "quillmar");
   await waitFor(async () => (await archiveText("#total")) === "1 page" && (await archiveText("#results mark")) === "quillmarker", "the archive page's search");
   const iconProof = { tabs: await iconWindowTabs(), notice: savedNotice, results: await archiveText("#results") };
