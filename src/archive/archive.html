@@ -38,7 +38,9 @@
         color: var(--text);
         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       }
-      #app { max-width: 860px; margin: 0 auto; padding: 32px 24px 48px; }
+      #app { max-width: 980px; margin: 0 auto; padding: 32px 24px 48px; }
+      .columns { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; margin-top: 20px; }
+
       header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
       h1 { font-size: 24px; margin: 0 0 16px; letter-spacing: -0.01em; }
       h2 { font-size: 15px; margin: 0; }
@@ -67,18 +69,27 @@
         border: 1px solid var(--line);
         border-radius: 10px;
       }
-      .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 24px; }
-      #sites { display: contents; }
-      .filters select, .chip {
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: 999px;
-        padding: 3px 12px;
-        font-size: 13px;
+      .filters h2 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 0 4px 8px; }
+      .filters > div + div { margin-top: 20px; }
+      .filter {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        font-size: 14px;
         color: var(--text);
+        overflow-wrap: anywhere;
       }
-      .chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
-      .chip span { color: var(--muted); margin-left: 6px; }
+      .filter[aria-pressed="true"] { background: var(--accent-soft); font-weight: 600; }
+      .filter span { color: var(--muted); font-weight: 400; }
+      .filters button.danger { font-size: 13px; text-align: left; }
+      @media (max-width: 720px) {
+        .columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+        .filters > div > div { display: flex; flex-wrap: wrap; }
+        .filter { width: auto; }
+        .filters > div + div { margin-top: 10px; }
+      }
       .notice {
         display: flex;
         gap: 12px;
@@ -111,7 +122,7 @@
       mark { background: var(--mark); color: var(--text); border-radius: 3px; padding: 0 1px; }
       .empty { text-align: center; padding: 48px 16px; }
       .more { display: block; margin: 0 auto 24px; }
-      footer { border-top: 1px solid var(--line); padding-top: 16px; }
+      footer { border-top: 1px solid var(--line); margin-top: 28px; padding-top: 16px; }
       dialog {
         border: 1px solid var(--line);
         border-radius: 14px;
@@ -133,17 +144,19 @@
       </header>
       <div id="notice" aria-live="polite"></div>
       <input id="search" type="search" placeholder="Search the pages you saved" aria-label="Search the pages you saved" autofocus />
-      <div class="filters">
-        <select id="range" aria-label="When it was saved">
-          <option value="">Any time</option>
-          <option value="1">Past day</option>
-          <option value="7">Past week</option>
-          <option value="30">Past month</option>
-          <option value="365">Past year</option>
-        </select>
-        <div id="sites" role="group" aria-label="Sites"></div>
+      <div class="columns">
+        <nav class="filters" aria-label="Filters">
+          <div role="group" aria-labelledby="sites-label">
+            <h2 id="sites-label">Sites</h2>
+            <div id="sites"></div>
+          </div>
+          <div role="group" aria-labelledby="saved-label">
+            <h2 id="saved-label">Saved</h2>
+            <div id="saved"></div>
+          </div>
+        </nav>
+        <div id="results"></div>
       </div>
-      <div id="results"></div>
       <footer class="muted">
         Pages are saved with their text in a file on this computer. Mail and account sites, and pages showing a password
         field, are saved as links only. Surf can't recognise other private pages, such as a work dashboard or a

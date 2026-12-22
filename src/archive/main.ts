@@ -22,6 +22,12 @@ type SearchReply = {
 const PAGE_SIZE = 50;
 const SITES_SHOWN = 8;
 const DAY_MS = 86_400_000;
+const PERIODS: Array<[string, number]> = [
+  ["Past day", 1],
+  ["Past week", 7],
+  ["Past month", 30],
+  ["Past year", 365],
+];
 const GROUP_COLORS: Record<string, string> = {
   grey: "#7a8287",
   blue: "#3b78e7",
@@ -36,10 +42,10 @@ const GROUP_COLORS: Record<string, string> = {
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const searchBox = byId<HTMLInputElement>("search");
-const range = byId<HTMLSelectElement>("range");
 const results = byId("results");
 
 let site: string | undefined;
+let days: number | undefined;
 let shown: SavedPage[] = [];
 let latestSearch = 0;
 let drawn = "";
@@ -210,23 +216,40 @@ function groupSection(pages: SavedPage[]): HTMLElement {
   return el("section", {}, head, el("ul", { className: "pages" }, ...pages.map(pageItem)));
 }
 
-function siteChips(sites: SearchReply["sites"]): Node[] {
+/** One line of the filter column: pressed when it is on, and pressing it again turns it off. */
+function filter(label: string, on: boolean, toggle: () => void, count?: number): HTMLButtonElement {
+  const button = el(
+    "button",
+    { type: "button", className: "filter" },
+    label,
+    ...(count === undefined ? [] : [el("span", {}, String(count))]),
+  );
+  button.setAttribute("aria-pressed", String(on));
+  button.addEventListener("click", () => {
+    toggle();
+    search().catch(showError);
+  });
+  return button;
+}
+
+function siteFilters(sites: SearchReply["sites"]): Node[] {
   const listed = sites.slice(0, SITES_SHOWN);
   if (site && !listed.some((item) => item.site === site)) {
     listed.unshift(sites.find((item) => item.site === site) ?? { site, count: 0 });
   }
-  const chips: Node[] = listed.map(({ site: name, count }) => {
-    const chip = el("button", { type: "button", className: "chip" }, name, el("span", {}, String(count)));
-    chip.setAttribute("aria-pressed", String(name === site));
-    chip.addEventListener("click", () => {
-      site = name === site ? undefined : name;
-      search().catch(showError);
-    });
-    return chip;
-  });
+  const lines: Node[] = listed.map(({ site: name, count }) =>
+    filter(
+      name,
+      name === site,
+      () => {
+        site = name === site ? undefined : name;
+      },
+      count,
+    ),
+  );
   if (site) {
     const named = site;
-    chips.push(
+    lines.push(
       action(
         `Forget all from ${named}`,
         () =>
@@ -238,14 +261,22 @@ function siteChips(sites: SearchReply["sites"]): Node[] {
       ),
     );
   }
-  return chips;
+  return lines;
 }
+
+const periodFilters = () =>
+  PERIODS.map(([label, length]) =>
+    filter(label, length === days, () => {
+      days = length === days ? undefined : length;
+    }),
+  );
 
 function render(reply: SearchReply): void {
   byId("total").textContent = plural(reply.total, "page");
-  byId("sites").replaceChildren(...siteChips(reply.sites));
+  byId("sites").replaceChildren(...siteFilters(reply.sites));
+  byId("saved").replaceChildren(...periodFilters());
   const groups = groupBy(shown, (page) => page.group.id);
-  const filtered = Boolean(searchBox.value.trim() || site || range.value);
+  const filtered = Boolean(searchBox.value.trim() || site || days);
   results.replaceChildren(
     ...[...groups.values()].map(groupSection),
     ...(shown.length === 0
@@ -270,14 +301,14 @@ async function search(offset = 0): Promise<void> {
   const reply = await ask<SearchReply>("search", {
     query: searchBox.value.trim() || undefined,
     site,
-    since: range.value ? Date.now() - Number(range.value) * DAY_MS : undefined,
+    since: days ? Date.now() - days * DAY_MS : undefined,
     limit: PAGE_SIZE,
     offset,
   });
   // An older search can answer after a newer one.
   if (number !== latestSearch) return;
   // Coming back to the page searches again; the same answer keeps the list, its scroll and its focus.
-  const answer = JSON.stringify([searchBox.value, site, range.value, offset, reply]);
+  const answer = JSON.stringify([searchBox.value, site, days, offset, reply]);
   if (answer === drawn) return;
   drawn = answer;
   shown = offset === 0 ? reply.pages : [...shown, ...reply.pages];
@@ -327,7 +358,6 @@ searchBox.addEventListener("input", () => {
   clearTimeout(typing);
   typing = setTimeout(() => search().catch(showError), 150);
 });
-range.addEventListener("change", () => search().catch(showError));
 // The archive also changes from the command line and other windows' pages. A list the user has
 // scrolled further into stays as it is.
 document.addEventListener("visibilitychange", () => {
