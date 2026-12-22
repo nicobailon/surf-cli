@@ -193,6 +193,37 @@ describe("tab archive messages from the host", () => {
     // All of them are in their group: nothing to do.
     await dispatch({ ...group, groupTabIds: [], openTabIds: [2] });
     expect(chrome.tabs.group).toHaveBeenCalledTimes(1);
+    // Nothing was opened: the group's own window counts, not that of a tab dragged out of it.
+    await dispatch({ ...group, groupTabIds: [], openTabIds: [4, 2] });
+    expect(chrome.tabs.group).toHaveBeenCalledTimes(1);
+    await dispatch({ ...group, groupTabIds: [], openTabIds: [4, 2, 3] });
+    expect(chrome.tabs.group).toHaveBeenLastCalledWith({ tabIds: [3], groupId: 8 });
+    // A group in another window is not joined: that would move the tab there.
+    await dispatch({ ...group, groupTabIds: [4], openTabIds: [2] });
+    expect(chrome.tabs.group).toHaveBeenLastCalledWith({
+      tabIds: [4],
+      createProperties: { windowId: 9 },
+    });
+  });
+
+  it("leaves a tab pinned since the save pinned, and regroups tabs whose group is gone", async () => {
+    const { chrome, dispatch } = await browserWith([
+      { id: 1, url: "https://a.test/", windowId: 4, groupId: -1, pinned: true },
+      { id: 2, url: "https://b.test/", windowId: 4, groupId: -1 },
+      { id: 3, url: "https://c.test/", windowId: 4, groupId: -1 },
+    ]);
+    chrome.tabGroups.get.mockRejectedValue(new Error("No group with id: 5."));
+    await dispatch({
+      type: "ARCHIVE_GROUP_TABS",
+      title: "Work",
+      color: "blue",
+      joinGroupId: 5,
+      groupTabIds: [],
+      openTabIds: [1, 2, 3],
+    });
+    expect(chrome.tabs.group.mock.calls).toEqual([
+      [{ tabIds: [2, 3], createProperties: { windowId: 4 } }],
+    ]);
   });
 
   it("puts reopened tabs back in the group they left, or in a new one when it is gone", async () => {
@@ -402,11 +433,21 @@ describe("the archive page's requests", () => {
     nativeState.sendToNativeHost.mockReset();
   });
   const request = { type: "ARCHIVE_PAGE_REQUEST", command: "search", args: { query: "x" } };
-  async function ask(sender: object) {
+  async function ask(sender: object, command = "search") {
     await browserWith([]);
     const { handleMessage } = await import("../../../src/service-worker/index");
-    return handleMessage(request, sender as chrome.runtime.MessageSender);
+    return handleMessage({ ...request, command }, sender as chrome.runtime.MessageSender);
   }
+
+  it("get the time that opening hundreds of tabs takes", async () => {
+    nativeState.sendToNativeHost.mockResolvedValue({ result: {} });
+    const timeouts: Record<string, number> = {};
+    for (const command of ["search", "restore", "undo"]) {
+      await ask({ id: "mock-extension-id", url: archivePage }, command);
+      timeouts[command] = nativeState.sendToNativeHost.mock.lastCall?.[1];
+    }
+    expect(timeouts).toEqual({ search: 30_000, restore: 600_000, undo: 600_000 });
+  });
 
   it("go to the host, and its error comes back", async () => {
     nativeState.sendToNativeHost.mockResolvedValue({ id: "ext-1", result: { total: 0 } });

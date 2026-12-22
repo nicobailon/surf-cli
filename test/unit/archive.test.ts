@@ -672,6 +672,31 @@ describe("organising the archive and undoing a save", () => {
     expect(browser.urls()).toHaveLength(5);
   });
 
+  it("regroups tabs that stayed open, and leaves a group alone that an earlier undo brought back", async () => {
+    const groups = [...pricing, { id: 6, title: "Later", color: "red" }];
+    const browser = liveBrowser(
+      [tab(1, url(1), { groupId: 5 }), tab(2, url(2), { groupId: 6 })],
+      groups,
+    );
+    browser.replies.ARCHIVE_CLOSE_TABS = () => {
+      browser.close(2);
+      throw new Error("Timeout waiting for extension");
+    };
+    await run("save", { close: true }, browser.call);
+    const openTab = browser.replies.ARCHIVE_OPEN_TAB;
+    browser.replies.ARCHIVE_OPEN_TAB = () => {
+      throw new Error("example.com is excluded");
+    };
+    await run("undo", {}, browser.call);
+    browser.replies.ARCHIVE_OPEN_TAB = openTab;
+    await run("undo", {}, browser.call);
+    // A save takes tabs out of their group before it closes them, so one still open goes back.
+    expect(browser.sent("ARCHIVE_GROUP_TABS")).toMatchObject([
+      { title: "Pricing", groupTabIds: [], openTabIds: [1] },
+      { title: "Later", groupTabIds: [101], openTabIds: [] },
+    ]);
+  });
+
   it("tells two saved tabs with the same address apart", async () => {
     const twins = [tab(1, url(1), { groupId: 5 }), tab(2, url(1))];
     const { browser, result } = await unconfirmed(twins, ({ close }) => close(1));
