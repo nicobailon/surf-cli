@@ -135,14 +135,52 @@ function readExcludedSites() {
   return [...new Set(list.map(normalizeSiteHost).filter(Boolean))];
 }
 
-/** Writes the exclude list to ~/surf.json, keeping its other keys. */
+// Sites whose pages the tab archive saves as a link and title, never their text: ~/surf.json,
+// "archive": { "linksOnly": [...] }. Until the user edits it, it is this list of mail and account
+// sites; their first edit writes the whole list out, so any of these can be removed.
+const DEFAULT_LINKS_ONLY = [
+  "mail.google.com", "accounts.google.com", "myaccount.google.com",
+  "outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft",
+  "login.live.com", "login.microsoftonline.com", "account.microsoft.com",
+  "icloud.com", "account.apple.com", "appleid.apple.com",
+  "mail.yahoo.com", "login.yahoo.com", "mail.aol.com",
+  "mail.proton.me", "account.proton.me", "app.tuta.com", "app.fastmail.com", "app.hey.com", "mail.zoho.com", "accounts.zoho.com",
+  "okta.com", "auth0.com", "onelogin.com", "id.atlassian.com", "signin.aws.amazon.com",
+  "1password.com", "vault.bitwarden.com", "vault.bitwarden.eu", "lastpass.com",
+];
+
+/** The links-only hosts, normalized. Throws when ~/surf.json can't be read, so a save fails closed. */
+function readLinksOnlySites() {
+  const { normalizeSiteHost } = require("./site-match.cjs");
+  const { archive } = readHomeConfig();
+  const list = archive?.linksOnly;
+  if (list === undefined) return [...DEFAULT_LINKS_ONLY];
+  if (!Array.isArray(list)) throw new Error(`"archive.linksOnly" in ${homeConfigPath()} must be a list of host names`);
+  return [...new Set(list.map(normalizeSiteHost).filter(Boolean))];
+}
+
+/** Writes the links-only list to ~/surf.json. An empty list is kept: it means no site is on it. */
+function writeLinksOnlySites(hosts) {
+  return updateHomeConfig((config) => {
+    config.archive = { ...config.archive, linksOnly: hosts };
+  });
+}
+
+/** Writes the exclude list to ~/surf.json. */
 function writeExcludedSites(hosts) {
+  return updateHomeConfig((config) => {
+    if (hosts.length > 0) config.exclude = hosts;
+    else delete config.exclude;
+  });
+}
+
+/** Rewrites ~/surf.json after change(config), keeping its other keys. */
+function updateHomeConfig(change) {
   // A symlinked ~/surf.json (managed dotfiles) is written through, not replaced.
   let configPath = homeConfigPath();
   try { configPath = fs.realpathSync(configPath); } catch {}
   const config = readHomeConfig();
-  if (hosts.length > 0) config.exclude = hosts;
-  else delete config.exclude;
+  change(config);
   const temp = `${configPath}.${process.pid}.tmp`;
   let mode = 0o644;
   try { mode = fs.statSync(configPath).mode & 0o777; } catch {}
@@ -160,5 +198,8 @@ module.exports = {
   homeConfigPath,
   readExcludedSites,
   writeExcludedSites,
+  DEFAULT_LINKS_ONLY,
+  readLinksOnlySites,
+  writeLinksOnlySites,
   STARTER_CONFIG,
 };

@@ -146,7 +146,7 @@ To limit a client to some sites, add `--sites`:
 surf remote authorize agent-macbook --sites github.com,example.com --output ~/agent-macbook.surf-credential.json
 ```
 
-Each site covers its subdomains. The host then refuses that client any command on another site: opening one (`go`, `tab.new`, `window.new`, `session.new`), reading or acting on a tab that is on one, and commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the AI commands). Streams (`--stream`), frames (`frame.switch`, `frame.js`), `ai` and files on the browser host (`remote:` paths) are refused too. A client authorized without `--sites` keeps full authority. The host checks the sites it saved in `remote-clients.json`, so editing the credential file changes nothing; to change them, revoke the client and authorize it again.
+Each site covers its subdomains. The host then refuses that client any command on another site: opening one (`go`, `tab.new`, `window.new`, `session.new`), reading or acting on a tab that is on one, and commands that reach beyond one tab (`tab.list`, windows, history, bookmarks, the tab archive, the AI commands). Streams (`--stream`), frames (`frame.switch`, `frame.js`), `ai` and files on the browser host (`remote:` paths) are refused too. A client authorized without `--sites` keeps full authority. The host checks the sites it saved in `remote-clients.json`, so editing the credential file changes nothing; to change them, revoke the client and authorize it again.
 
 From the authorized client:
 
@@ -442,6 +442,53 @@ surf tab.name "dashboard"           # Name current tab
 surf tab.switch "dashboard"         # Switch by name
 surf tab.group --name "Work" --color blue
 ```
+
+### Tab archive
+
+Save tabs with the text of their pages, close them, and find them again later by any word that was on the page. The archive is one file on this computer, `~/.surf/state/archive/archive.db`. It needs Node 22.16 or newer (or 24 and newer), and the browser open: Surf's native host, which runs with it, is the only program that opens the file.
+
+```bash
+surf archive save                                   # the front window's tabs, or its selected ones; they stay open
+surf archive save --close                           # …and close each tab once it is saved
+surf archive save --tabs 123,124 --group "Pricing research"
+surf archive save --dry-run                         # what would be saved, and what would stay open
+
+surf archive search postgres index                  # both words, whole or as the start of a word
+surf archive search '"per-seat pricing"' --site example.com --since 30d
+surf archive show a12                               # one page's text; g4 lists a group
+surf archive restore a12 g4                         # open again, in background tabs
+surf archive forget a12                             # delete a page; --text-only keeps the link and title
+surf archive forget --site example.com              # delete a site's pages
+```
+
+A browser tab group is saved as a group of its own, and `restore` brings it back with its name and color. Other tabs saved together share one group; `--group` puts them in a group you name instead. Reopening a page doesn't remove it from the archive. It brings back the page, not typed text, scroll position or the Back history.
+
+A tab closes only after its page is on disk. If a page can't be saved, or the tab has moved to another page since, it stays open.
+
+#### What is saved from which tab
+
+| Tab | Saved | Closed by `--close` |
+|-----|-------|---------------------|
+| Pinned, incognito, or empty (new-tab page) | Nothing | No |
+| With an address over 32,768 characters, such as a large `data:` page | Nothing | No |
+| On a site you excluded with `surf config exclude` | Nothing | No |
+| On a site on the links-only list | Link and title | Yes |
+| Showing a password field | Link and title | Yes |
+| Sleeping, or not answering | Link and title | Yes |
+| A browser page, a file, or another extension's page | Link and title | Yes |
+| Any other page | Link, title and text | Yes |
+
+The links-only list starts with common mail and account sites, such as Gmail, Outlook and iCloud. Each site covers its subdomains.
+
+```bash
+surf archive private                                # the list, kept in ~/surf.json
+surf archive private add docs.example.com           # never save this site's text
+surf archive private remove mail.google.com
+```
+
+**These rules can't recognise a private page on a site nobody listed.** A work dashboard, a private document or repository, a health portal, or a bank that isn't on your lists is saved with its text, like any other page. Add such sites before you save them (`archive private add` for links only, `config exclude` for nothing at all), use `--no-text` for one save, or remove what was saved with `archive forget`. The file is readable by your account alone and isn't encrypted by Surf, and any agent with full use of Surf can read the archive. A remote client limited with `--sites` can't.
+
+Saved titles and text come from web pages. `search` and `show` mark them as untrusted page content, and secrets in a saved address (`?access_token=…`) are masked in what they print; `restore` opens the address as it was saved.
 
 ### Browser Sessions and Concurrent Agents
 
@@ -1565,6 +1612,7 @@ echo '{"type":"tool_request","method":"execute_tool","params":{"tool":"tab.list"
 | `workflow` | `do`, `workflow.list`, `workflow.info`, `workflow.validate` |
 | `window.*` | `new`, `list`, `focus`, `close`, `resize` |
 | `tab.*` | `list`, `new`, `switch`, `close`, `name`, `unname`, `named`, `group`, `ungroup`, `groups`, `reload` |
+| `archive` | `save`, `search`, `show`, `restore`, `forget`, `private` |
 | `scroll.*` | `top`, `bottom`, `to`, `info` |
 | `page.*` | `read`, `text`, `state`, `readiness` |
 | `locate.*` | `role`, `text`, `label` |

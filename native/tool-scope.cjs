@@ -10,6 +10,9 @@ const HOST_TOOLS = new Set([
   "session.list",
   "session.info",
   "tab.unname", "tabs_unregister", "tab.named", "tabs_list_named",
+  // The archive holds pages of every site, so none of its commands is ever "default-tab": that is
+  // what refuses them to a client limited to some sites (host.cjs refuseScopedTool).
+  "archive.search", "archive.show", "archive.forget", "archive.private",
 ]);
 
 const BROWSER_READ_TOOLS = new Set([
@@ -26,6 +29,7 @@ const BROWSER_WRITE_TOOLS = new Set([
   "tab.move", "tab.switch", "switch_tab",
   "tab.group", "tab.ungroup",
   "window.new", "window.close", "window.focus", "window.resize",
+  "archive.restore",
   "smoke",
 ]);
 
@@ -85,6 +89,8 @@ function classifyTool(tool, args = {}) {
       ? { scope: "browser-write", targetUse: "browser" }
       : { scope: "browser-write", targetUse: "default-tab" };
   }
+  // Saving reads tabs; only --close changes the browser.
+  if (tool === "archive.save") return { scope: args.close === true && args.dryRun !== true ? "browser-write" : "browser-read", targetUse: "browser" };
   if (HOST_TOOLS.has(tool)) return { scope: "host", targetUse: "host" };
   // A dry run only renders the op's request, so it needs no tab.
   if (tool === "playbook.run" && args.dryRun === true) return { scope: "host", targetUse: "host" };

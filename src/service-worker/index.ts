@@ -18,6 +18,7 @@ import {
   readinessErrorCode,
 } from "../utils/readiness-poll";
 import { initNativeMessaging, postToNativeHost } from "../native/port-manager";
+import { closeArchiveTabs, groupArchiveTabs, listArchiveTabs, openArchiveTab, readArchiveTab } from "./archive";
 import { deviceBoundSite, noteDeviceBound } from "./device-bound";
 import { buildSemanticVision, fetchSemanticVisionIcon } from "./semantic-vision";
 
@@ -3783,6 +3784,21 @@ export async function handleMessage(
       return { success: true, closed: tabIds };
     }
 
+    case "ARCHIVE_LIST_TABS":
+      return listArchiveTabs(message);
+
+    case "ARCHIVE_READ_TAB":
+      return readArchiveTab(message, sendToContent);
+
+    case "ARCHIVE_CLOSE_TABS":
+      return closeArchiveTabs(message);
+
+    case "ARCHIVE_OPEN_TAB":
+      return openArchiveTab(message);
+
+    case "ARCHIVE_GROUP_TABS":
+      return groupArchiveTabs(message);
+
     case "TAB_MOVE": {
       const rawTabIds = message.tabIds || (message.tabId ? [message.tabId] : []);
       const tabIds = (Array.isArray(rawTabIds) ? rawTabIds : String(rawTabIds).split(","))
@@ -4751,11 +4767,11 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 const COMMANDS_WITHOUT_TAB = new Set([
-  "LIST_TABS", "NEW_TAB", "TABS_NEW", "CLOSE_TAB", "CLOSE_TABS", "TAB_MOVE", "SWITCH_TAB", "TABS_SWITCH",
+  "LIST_TABS", "NEW_TAB", "CLOSE_TAB", "TAB_MOVE", "SWITCH_TAB",
   "TABS_REGISTER", "TABS_UNREGISTER", "TABS_LIST_NAMED", "TABS_GET_BY_NAME",
-  "CREATE_TAB_GROUP", "UNGROUP_TABS", "LIST_TAB_GROUPS", "GET_HISTORY", "SEARCH_HISTORY",
-  "GET_COOKIES", "SET_COOKIE", "DELETE_COOKIES", "GET_BOOKMARKS", "ADD_BOOKMARK",
-  "DELETE_BOOKMARK", "DIALOG_DISMISS", "DIALOG_ACCEPT", "DIALOG_INFO",
+  "TAB_GROUPS_LIST", "HISTORY_LIST", "HISTORY_SEARCH", "BOOKMARK_LIST",
+  "ARCHIVE_LIST_TABS", "ARCHIVE_READ_TAB", "ARCHIVE_CLOSE_TABS", "ARCHIVE_OPEN_TAB", "ARCHIVE_GROUP_TABS",
+  "DIALOG_DISMISS", "DIALOG_ACCEPT", "DIALOG_INFO",
   "CHATGPT_NEW_TAB", "CHATGPT_CLOSE_TAB", "CHATGPT_EVALUATE", "CHATGPT_CDP_COMMAND",
   "GET_CHATGPT_COOKIES", "GET_GOOGLE_COOKIES", "GET_TWITTER_COOKIES", "GET_DIRECT_REQUEST_CONTEXT",
   "PERPLEXITY_NEW_TAB", "PERPLEXITY_CLOSE_TAB", "PERPLEXITY_EVALUATE", "PERPLEXITY_CDP_COMMAND",
@@ -4767,6 +4783,12 @@ const COMMANDS_WITHOUT_TAB = new Set([
   "TARGET_INSPECT", "TARGET_RESOLVE", "SESSION_CREATE_TARGET", "SESSION_CLOSE_TARGET",
   "EMULATE_DEVICE_LIST", "RELOAD_EXTENSION"
 ]);
+
+// tab.group and tab.ungroup act on the current tab only when they name none.
+function needsNoTab(msg: any): boolean {
+  if (msg.type === "TAB_GROUP_CREATE" || msg.type === "TAB_GROUP_REMOVE") return msg.tabIds?.length > 0;
+  return COMMANDS_WITHOUT_TAB.has(msg.type);
+}
 
 const PAGE_CHANGES_BEGIN_TIMEOUT_MS = 2000;
 const PAGE_CHANGES_END_GRACE_MS = 5000;
@@ -4871,10 +4893,10 @@ initNativeMessaging(async (msg) => {
   let tabId = msg.tabId;
   const windowId = msg.windowId;
   const isDialogCommand = msg.type?.startsWith("DIALOG_");
-  const needsTab = !COMMANDS_WITHOUT_TAB.has(msg.type);
+  const needsTab = !needsNoTab(msg);
   let autoCreatedTab = false;
 
-  if (tabId && !isDialogCommand && !COMMANDS_WITHOUT_TAB.has(msg.type)) {
+  if (tabId && !isDialogCommand && needsTab) {
     try {
       await chrome.tabs.get(tabId);
     } catch {

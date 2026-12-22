@@ -299,6 +299,22 @@ if (args[0] === "hook" && !helpRequested()) {
   return;
 }
 
+if ((args[0] === "archive" && args.length > 1 || args[0]?.startsWith("archive.")) && !helpRequested()) {
+  const { handleArchiveCli } = require("./archive-cli.cjs");
+  handleArchiveCli(args, { endpoint })
+    .then(({ stdout, exitCode }) => {
+      console.log(stdout);
+      process.exit(exitCode);
+    })
+    .catch((error) => {
+      const code = typeof error.hostError?.code === "string" ? ` [${error.hostError.code}]` : "";
+      console.error(`Error: ${error.message}${code}`);
+      if (error.hostError && args.includes("--json")) console.log(hostErrorJson(error.hostError));
+      process.exit(1);
+    });
+  return;
+}
+
 const ALIASES = {
   snap: "screenshot",
   read: "page.read",
@@ -1788,6 +1804,74 @@ const TOOLS = {
       },
       "playbook client export": { desc: "Export a client for a playbook op", args: ["playbook"], opts: { op: "Operation name", out: "Output directory" } },
       "playbook client verify": { desc: "Verify a generated client", args: ["dir"], opts: { live: "Also call the live endpoint" } },
+    },
+  },
+  archive: {
+    desc: "Save tabs and find them again (needs Node 22.16 or newer)",
+    commands: {
+      "archive save": {
+        desc: "Save the front window's tabs (or its selected ones) with their page text; they stay open unless you add --close",
+        args: [],
+        opts: {
+          tabs: "Only these tab ids, comma-separated",
+          group: "Archive group to put them in, by name or id; default: one per browser tab group, one for the rest",
+          "no-text": "Save links and titles only",
+          close: "Close each tab once it is saved. For agents: only when the user asks",
+          "dry-run": "Say what would be saved and closed; change nothing",
+          "window-id": "Another window's tabs",
+        },
+        examples: [
+          { cmd: "archive save --dry-run", desc: "See what would be saved" },
+          { cmd: 'archive save --tabs 123,124 --group "Pricing research"', desc: "Save two tabs, leave them open" },
+          { cmd: "archive save --close", desc: "Clear the window" },
+        ],
+      },
+      "archive search": {
+        desc: "Find saved pages by the words on them, best match first; without words, the newest",
+        args: ["words"],
+        opts: {
+          site: "Only this site and its subdomains",
+          group: "Only this group, by id or name",
+          since: "Saved since: 30m, 12h, 7d, 2w or a date",
+          before: "Saved before: the same forms",
+          limit: "Results to show (default 20, max 100)",
+          offset: "Results to skip",
+        },
+        examples: [
+          { cmd: "archive search postgres index --since 30d", desc: "Pages with both words, last 30 days" },
+          { cmd: "archive search '\"per-seat pricing\"'", desc: "The exact phrase" },
+          { cmd: "archive search --site github.com", desc: "Newest pages from a site" },
+        ],
+      },
+      "archive show": {
+        desc: "Print a saved page's text (a12), or list a group (g4)",
+        args: ["id"],
+        opts: { "max-bytes": "Text to print (default 50000, max 200000)", offset: "Byte of the text to start at, for the rest of a long page" },
+        examples: [{ cmd: "archive show a12", desc: "One page" }],
+      },
+      "archive restore": {
+        desc: "Open saved pages again in background tabs; a whole browser tab group comes back as one",
+        args: ["id..."],
+        opts: { "window-id": "Open them in this window" },
+        examples: [{ cmd: "archive restore a12 g4", desc: "A page and a group" }],
+      },
+      "archive forget": {
+        desc: "Delete saved pages, or only their text, for good",
+        args: ["id..."],
+        opts: { site: "Every page of this site and its subdomains", "text-only": "Keep the link and title" },
+        examples: [
+          { cmd: "archive forget a12", desc: "One page" },
+          { cmd: "archive forget --site example.com --text-only", desc: "A site's text" },
+        ],
+      },
+      "archive private": {
+        desc: "List, add or remove the sites saved as links only (starts with mail and account sites)",
+        args: ["list|add|remove", "host..."],
+        examples: [
+          { cmd: "archive private", desc: "The list" },
+          { cmd: "archive private add docs.example.com", desc: "Never save this site's text" },
+        ],
+      },
     },
   },
   remote: {

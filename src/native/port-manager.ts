@@ -4,7 +4,7 @@ import { applyHealth } from "./health";
 let nativePort: chrome.runtime.Port | null = null;
 let messageHandler: ((msg: any) => Promise<any>) | null = null;
 let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-let pendingNativeRequests = new Map<number, { resolve: (value: any) => void; reject: (err: Error) => void }>();
+let pendingNativeRequests = new Map<string, { resolve: (value: any) => void; reject: (err: Error) => void }>();
 let nativeRequestId = 0;
 let nativeHostDisconnectHandler: (() => void | Promise<void>) | null = null;
 
@@ -69,7 +69,9 @@ export function sendToNativeHost(msg: any): Promise<any> {
       return;
     }
 
-    const id = ++nativeRequestId;
+    // The host numbers its own requests 1, 2, 3…, so these ids take a form it never uses: a host
+    // request must not pass for the reply to one of these.
+    const id = `ext-${++nativeRequestId}`;
     pendingNativeRequests.set(id, { resolve, reject });
     nativePort.postMessage({ ...msg, id });
 

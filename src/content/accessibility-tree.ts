@@ -1672,14 +1672,17 @@ function smartType(selector: string, text: string, clear = true, submit = false)
 
 // Rendered text only (innerText), so <style>/<script> bodies and display:none content stay out.
 // The native host caps the text so it can mark the cut and keep the full copy.
-function getPageText(): { text: string; title: string; url: string; error?: string } {
+// whole, for the tab archive: every article of a feed or listing, not the first alone, with its line breaks.
+function getPageText(whole = false): { text: string; title: string; url: string; error?: string } {
   try {
-    const article = document.querySelector("article");
+    const article = whole ? null : document.querySelector("article");
     const main = document.querySelector("main");
     const content = article || main || document.body;
 
     const raw = (content as HTMLElement).innerText ?? content.textContent ?? "";
-    const text = raw.replace(/\s+/g, " ").trim();
+    const text = whole
+      ? raw.replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+      : raw.replace(/\s+/g, " ").trim();
 
     return {
       text,
@@ -2304,7 +2307,7 @@ function handleContentMessage(
       break;
     }
     case "GET_PAGE_TEXT": {
-      sendResponse(message.ref ? getRefText(message.ref) : getPageText());
+      sendResponse(message.ref ? getRefText(message.ref) : getPageText(message.whole === true));
       break;
     }
     case "SMART_TYPE": {
