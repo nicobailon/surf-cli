@@ -2135,7 +2135,8 @@ setInterval(() => {}, 60_000);
   await archivePage.keyboard.press("Enter");
   await archivePage.waitForSelector("#confirm[open]");
   await archivePage.keyboard.press("Escape");
-  await waitFor(() => archivePage.evaluate(() => !document.querySelector("#confirm").open), "Escape to close the question");
+  // Chrome reports the closing up to 75 ms late, and the button does nothing until then.
+  await waitFor(() => archivePage.evaluate(() => !document.querySelector("#confirm").open && !document.querySelector("[aria-busy]")), "Escape to close the question");
   const focusAfterEscape = await focusedKey();
   await archivePage.keyboard.press("Enter");
   await archivePage.click('#confirm button[value="Forget its text"]');
