@@ -470,6 +470,7 @@ A tab closes only after its page is on disk. If a page can't be saved, or the ta
 | Tab | Saved | Closed by `--close` |
 |-----|-------|---------------------|
 | Pinned, incognito, or empty (new-tab page) | Nothing | No |
+| With an address over 32,768 characters, such as a large `data:` page | Nothing | No |
 | On a site you excluded with `surf config exclude` | Nothing | No |
 | On a site on the links-only list | Link and title | Yes |
 | Showing a password field | Link and title | Yes |

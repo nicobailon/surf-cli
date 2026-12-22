@@ -153,6 +153,12 @@ function fixturePages(request, { crossOriginBase }) {
     return `<!doctype html><html><head><title>Framed sign in</title></head><body><p>framedloginwords</p>
 <iframe src="http://localhost:${url.searchParams.get("port")}/login" width="400" height="300"></iframe></body></html>`;
   }
+  if (url.pathname === "/shadow-login") {
+    // A sign-in form in a closed shadow root, below an icon: only HTML elements can have such a root.
+    return `<!doctype html><html><head><title>Shadow sign in</title></head><body><p>shadowloginwords</p>
+<svg width="10" height="10"><circle r="5"/></svg><div id="host"></div>
+<script>document.querySelector("#host").attachShadow({ mode: "closed" }).innerHTML = '<input type="password">';</script></body></html>`;
+  }
   if (url.pathname === "/feed") {
     return `<!doctype html><html><head><title>Archive feed</title></head><body>
 <article><h2>First post</h2><p>nothing special</p></article><article><h2>Second post</h2><p>quillmarker sits in the second article</p></article>
@@ -1936,6 +1942,7 @@ setInterval(() => {}, 60_000);
   const excludedArchiveTabId = await openInArchiveWindow(`http://bank.localhost:${port}/feed`);
   const pinnedTabId = await openInArchiveWindow(`${baseUrl}/fixture?pinned`);
   await openInArchiveWindow("chrome://version/");
+  await openInArchiveWindow(`${baseUrl}/shadow-login`);
   // Pinned from a page of the extension: `worker` is gone since the extension reloaded.
   const extensionPage = await browser.newPage();
   await extensionPage.goto(`chrome-extension://${extensionId}/options/options.html`);
@@ -1949,7 +1956,7 @@ setInterval(() => {}, 60_000);
 
   const archivePlan = JSON.parse(await runSurf("archive", "save", "--window-id", archiveWindow, "--dry-run", "--json"));
   const tabsAfterPlan = await archiveWindowTabs();
-  if (archivePlan.pages.length !== 4 || archivePlan.skipped.length !== 2 || tabsAfterPlan.length !== 6 || existsSync(archiveDb)) {
+  if (archivePlan.pages.length !== 5 || archivePlan.skipped.length !== 2 || tabsAfterPlan.length !== 7 || existsSync(archiveDb)) {
     throw new Error(`archive save --dry-run was not a preview: ${JSON.stringify({ archivePlan, tabsAfterPlan })}`);
   }
   const archiveSaved = JSON.parse(await runSurf("archive", "save", "--window-id", archiveWindow, "--close", "--json"));
@@ -1957,6 +1964,7 @@ setInterval(() => {}, 60_000);
   const expectedSaves = {
     "http://127.0.0.1/feed": "text",
     "http://127.0.0.1/framed-login": "it shows a password field",
+    "http://127.0.0.1/shadow-login": "it shows a password field",
     "http://docs.localhost/feed": "docs.localhost is on the links-only list",
     "chrome://version/": "not a web page",
   };

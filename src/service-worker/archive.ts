@@ -93,7 +93,9 @@ function showsPasswordField(): boolean {
     element.getBoundingClientRect().width > 0;
   const search = (root: Document | ShadowRoot): boolean =>
     Array.from(root.querySelectorAll(field)).some(visible) ||
-    Array.from(root.querySelectorAll<HTMLElement>("*")).some((element) => {
+    Array.from(root.querySelectorAll("*")).some((element) => {
+      // openOrClosedShadowRoot throws on an SVG or MathML element, which can't have one.
+      if (!(element instanceof HTMLElement)) return false;
       const shadow = chrome.dom?.openOrClosedShadowRoot(element) ?? element.shadowRoot;
       return shadow ? search(shadow) : false;
     });
@@ -129,7 +131,8 @@ export async function readArchiveTab(
   return {
     tab: describeTab(after),
     text,
-    passwordField: frames.some((frame) => frame.result === true),
+    // A frame where the check failed gives null: take that for a password field, not for none.
+    passwordField: frames.some((frame) => frame.result !== false),
   };
 }
 

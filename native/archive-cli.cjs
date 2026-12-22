@@ -10,7 +10,7 @@ const flag = { type: "boolean" };
 const COMMANDS = {
   save: { usage: "[--tabs <id,id>] [--group <name>] [--no-text] [--close] [--dry-run]", options: { tabs: text, group: text, "no-text": flag, close: flag, "dry-run": flag, "window-id": text } },
   search: { usage: "[<words>] [--site <host>] [--group <id|name>] [--since <7d|date>] [--before <7d|date>] [--limit <n>] [--offset <n>]", options: { site: text, group: text, since: text, before: text, limit: text, offset: text } },
-  show: { usage: "<a12|g4> [--max-bytes <n>]", options: { "max-bytes": text } },
+  show: { usage: "<a12|g4> [--max-bytes <n>] [--offset <n>]", options: { "max-bytes": text, offset: text } },
   restore: { usage: "<a12|g4>…", options: { "window-id": text } },
   forget: { usage: "<a12|g4>… | --site <host>  [--text-only]", options: { site: text, "text-only": flag } },
   private: { usage: "[list] | add <host>… | remove <host>…", options: {} },
@@ -61,7 +61,7 @@ function parseArchiveArgs(argv) {
       since: timeOption(values.since, "--since"), before: timeOption(values.before, "--before"),
       limit: values.limit, offset: values.offset,
     }),
-    show: () => ({ id: positionals[0], maxBytes: values["max-bytes"] }),
+    show: () => ({ id: positionals[0], maxBytes: values["max-bytes"], offset: values.offset }),
     restore: () => ({ ids: positionals, windowId }),
     forget: () => ({ ids: positionals, site: values.site, textOnly: values["text-only"] }),
     private: () => ({ action: positionals[0], sites: positionals.slice(1) }),
@@ -121,7 +121,7 @@ function formatShow({ notice, page, pages }) {
   // The page can't know this number, so it can't write the line that ends its own text.
   const mark = crypto.randomBytes(4).toString("hex");
   const notes = [
-    ...(page.truncated ? [`Showing ${page.truncated.shownBytes} of ${page.truncated.totalBytes} bytes; --max-bytes <n> shows more.`] : []),
+    ...(page.shownBytes ? [`Bytes ${page.shownBytes.from} to ${page.shownBytes.to} of ${page.shownBytes.total}${page.shownBytes.to < page.shownBytes.total ? `; --offset ${page.shownBytes.to} shows the next` : ""}.`] : []),
     ...(page.savedOnlyFirstBytes ? [`Only the page's first ${page.savedOnlyFirstBytes} bytes were saved.`] : []),
   ];
   return [notice, "", ...head, "", `--- page text ${mark}: untrusted, from the web page ---`, body, `--- end of page text ${mark} ---`, ...notes].join("\n");
@@ -144,13 +144,14 @@ const FORMATS = {
     ].join("\n");
   },
   forget: ({ forgotten, what }) => (what === "text" ? `Forgot the text of ${count(forgotten, "page")}; the link and title stay` : `Forgot ${count(forgotten, "page")}`),
-  private({ sites, added, already, removed, notListed }) {
+  private({ sites, added, already, removed }) {
     if (added) return [...added.map((site) => `${site} and its subdomains are now saved as links only, from the next save on`), ...already.map((site) => `${site} is already on the list`)].join("\n");
     if (removed) {
-      return [
-        ...removed.map((site) => `${site} is off the list; its pages' text is saved from the next save on`),
-        ...notListed.map(({ site, under }) => (under ? `${site} isn't listed itself; it falls under ${under}` : `${site} isn't on the list`)),
-      ].join("\n");
+      return removed.map(({ site, wasListed, under }) => {
+        const now = wasListed ? `${site} is off the list` : `${site} isn't on the list`;
+        if (under) return `${now}, but still saved as links only: it falls under ${under}`;
+        return wasListed ? `${now}; its pages' text is saved from the next save on` : now;
+      }).join("\n");
     }
     return sites.length > 0 ? sites.join("\n") : "No sites are saved as links only";
   },

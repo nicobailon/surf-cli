@@ -349,7 +349,10 @@ describe("saving tabs to the archive", () => {
       tab(2, "https://mail.google.com/"),
       tab(3, "https://example.com/", { pinned: true }),
     ]);
-    expect(await run("save", { dryRun: true, close: true }, call)).toEqual({
+    const openStore = vi.fn();
+    const unopened = createArchive({ browserId: () => "b", openStore });
+    const args = { dryRun: true, close: true, group: "Reading" };
+    expect(await unopened.run("archive.save", args, { call })).toEqual({
       dryRun: true,
       pages: [
         { tabId: 1, saved: "text" },
@@ -358,7 +361,7 @@ describe("saving tabs to the archive", () => {
       skipped: [{ tabId: 3, reason: "pinned tab" }],
     });
     expect(call.mock.calls.map(([type]) => type)).toEqual(["ARCHIVE_LIST_TABS"]);
-    expect(stored()).toEqual([]);
+    expect(openStore).not.toHaveBeenCalled();
   });
 
   it("marks what a page wrote as untrusted, apart from surf's own fields", async () => {
@@ -394,8 +397,24 @@ describe("saving tabs to the archive", () => {
     const { pages } = await run("save", {}, call);
     const { page } = await run("show", { id: pages[0].id, maxBytes: "101" }, call);
     expect(page.pageContent.text).toBe("é".repeat(50));
-    expect(page.truncated).toEqual({ shownBytes: 100, totalBytes: 500_000 });
+    expect(page.shownBytes).toEqual({ from: 0, to: 100, total: 500_000 });
     expect(page.savedOnlyFirstBytes).toBe(500_000);
+  });
+
+  it("pages through the longest text, each reply small enough to send whatever is in it", async () => {
+    const text = '"\\\n'.repeat(200_000).slice(0, 499_999);
+    const { call } = browser([tab(1, "https://example.com/")], { 1: { text: `.${text}` } });
+    const { pages } = await run("save", {}, call);
+    let read = "";
+    let offset = 0;
+    do {
+      const result = await run("show", { id: pages[0].id, maxBytes: 200_000, offset }, call);
+      // The host sends the CLI at most 1 MiB, with the result as JSON inside JSON.
+      expect(JSON.stringify(JSON.stringify(result)).length).toBeLessThan(1024 * 1024 - 4096);
+      read += result.page.pageContent.text;
+      offset = result.page.shownBytes.to;
+    } while (offset < 500_000);
+    expect(read).toBe(`.${text}`);
   });
 
   it("notes a page saved in another browser when it opens here", async () => {
@@ -438,7 +457,27 @@ describe("saving tabs to the archive", () => {
     ).toMatchObject({ added: ["docs.example.com"], already: ["www.icloud.com"] });
     expect(
       await run("private", { action: "remove", sites: ["www.icloud.com"] }, null),
-    ).toMatchObject({ removed: [], notListed: [{ site: "www.icloud.com", under: "icloud.com" }] });
+    ).toMatchObject({
+      removed: [{ site: "www.icloud.com", wasListed: false, under: "icloud.com" }],
+    });
+    await run("private", { action: "add", sites: ["example.com"] }, null);
+    expect(
+      await run("private", { action: "remove", sites: ["docs.example.com", "example.com"] }, null),
+    ).toMatchObject({
+      removed: [
+        { site: "docs.example.com", wasListed: true },
+        { site: "example.com", wasListed: true },
+      ],
+    });
+    await run("private", { action: "add", sites: ["docs.example.com", "example.com"] }, null);
+    expect(
+      await run("private", { action: "remove", sites: ["docs.example.com"] }, null),
+    ).toMatchObject({
+      removed: [{ site: "docs.example.com", wasListed: true, under: "example.com" }],
+    });
+    await expect(run("private", { action: "mail.example.com" }, null)).rejects.toThrow(
+      "unknown action mail.example.com: list, add or remove",
+    );
     await run("private", { action: "remove", sites: saved().archive.linksOnly }, null);
     expect(await run("private", {}, null)).toEqual({ sites: [] });
   });

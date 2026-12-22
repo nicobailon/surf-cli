@@ -1846,7 +1846,7 @@ const TOOLS = {
       "archive show": {
         desc: "Print a saved page's text (a12), or list a group (g4)",
         args: ["id"],
-        opts: { "max-bytes": "Text to print (default 50000, max 500000)" },
+        opts: { "max-bytes": "Text to print (default 50000, max 200000)", offset: "Byte of the text to start at, for the rest of a long page" },
         examples: [{ cmd: "archive show a12", desc: "One page" }],
       },
       "archive restore": {

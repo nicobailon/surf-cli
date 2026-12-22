@@ -85,6 +85,17 @@ describe("tab archive messages from the host", () => {
     expect(chrome.tabs.update).not.toHaveBeenCalled();
   });
 
+  it("takes a frame where the password check failed for one that shows a password field", async () => {
+    const { chrome, dispatch } = await browserWith([{ id: 1, url: "https://a.test/" }]);
+    chrome.tabs.sendMessage.mockResolvedValue({ text: "Hello" });
+    const check = async (results: object[]) => {
+      chrome.scripting.executeScript.mockResolvedValue(results);
+      return (await dispatch({ type: "ARCHIVE_READ_TAB", readTabId: 1 })).passwordField;
+    };
+    expect(await check([{ result: false }, { result: null }])).toBe(true);
+    expect(await check([{ result: false }, { result: false }])).toBe(false);
+  });
+
   it("gives no text for a page that never answers, or that moved on while it was read", async () => {
     const { chrome, dispatch, change } = await browserWith([{ id: 1, url: "https://a.test/" }]);
     vi.useFakeTimers();
