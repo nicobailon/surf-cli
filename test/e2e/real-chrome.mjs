@@ -148,6 +148,16 @@ function fixturePages(request, { crossOriginBase }) {
 <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<iframe id="shadowed" src="/fixture?shadowed" width="200" height="60"></iframe>';</script>
 </body></html>`;
   }
+  if (url.pathname === "/framed-login") {
+    // A sign-in form from another site, in a frame, as many sites have it.
+    return `<!doctype html><html><head><title>Framed sign in</title></head><body><p>framedloginwords</p>
+<iframe src="http://localhost:${url.searchParams.get("port")}/login" width="400" height="300"></iframe></body></html>`;
+  }
+  if (url.pathname === "/feed") {
+    return `<!doctype html><html><head><title>Archive feed</title></head><body>
+<article><h2>First post</h2><p>nothing special</p></article><article><h2>Second post</h2><p>quillmarker sits in the second article</p></article>
+<form hidden><input type="password"></form></body></html>`;
+  }
   if (url.pathname === "/login") {
     return `<!doctype html><html><head><title>Sign in - Surf fixture</title></head>
 <body><main><h1>Sign in</h1><form><label>Email <input type="email" name="email"></label>
@@ -1913,6 +1923,92 @@ setInterval(() => {}, 60_000);
     );
   }
 
+  // The tab archive, on a window of its own: a browser tab group with a feed and a page whose frame
+  // asks for a password, a page on a links-only site, one on an excluded site, a pinned tab and a
+  // browser page. localhost and docs.localhost stand in for the listed sites.
+  const archiveWindow = (await runSurf("window.new", `${baseUrl}/feed`)).match(/Window (\d+)/)[1];
+  const openInArchiveWindow = async (url) => tabIdFromOutput(await runSurf("tab.new", url, "--window-id", archiveWindow));
+  const archiveWindowTabs = async () =>
+    JSON.parse(await runSurf("tab.list", "--json")).filter((tab) => String(tab.windowId) === archiveWindow);
+  const feedTabId = (await archiveWindowTabs())[0].id;
+  const framedLoginTabId = await openInArchiveWindow(`${baseUrl}/framed-login?port=${port}`);
+  await openInArchiveWindow(`http://docs.localhost:${port}/feed`);
+  const excludedArchiveTabId = await openInArchiveWindow(`http://bank.localhost:${port}/feed`);
+  const pinnedTabId = await openInArchiveWindow(`${baseUrl}/fixture?pinned`);
+  await openInArchiveWindow("chrome://version/");
+  // Pinned from a page of the extension: `worker` is gone since the extension reloaded.
+  const extensionPage = await browser.newPage();
+  await extensionPage.goto(`chrome-extension://${extensionId}/options/options.html`);
+  await extensionPage.evaluate((tabId) => chrome.tabs.update(tabId, { pinned: true }), pinnedTabId);
+  await extensionPage.close();
+  await runSurf("tab.group", "--name", "Archive e2e", "--color", "red", "--tabs", `${feedTabId},${framedLoginTabId}`);
+  await runSurf("wait.load", "--tab-id", String(framedLoginTabId));
+  await runSurf("archive", "private", "add", "docs.localhost");
+  await runSurf("config", "exclude", "bank.localhost");
+  const archiveDb = join(home, ".surf/state/archive/archive.db");
+
+  const archivePlan = JSON.parse(await runSurf("archive", "save", "--window-id", archiveWindow, "--dry-run", "--json"));
+  const tabsAfterPlan = await archiveWindowTabs();
+  if (archivePlan.pages.length !== 4 || archivePlan.skipped.length !== 2 || tabsAfterPlan.length !== 6 || existsSync(archiveDb)) {
+    throw new Error(`archive save --dry-run was not a preview: ${JSON.stringify({ archivePlan, tabsAfterPlan })}`);
+  }
+  const archiveSaved = JSON.parse(await runSurf("archive", "save", "--window-id", archiveWindow, "--close", "--json"));
+  const savedAs = Object.fromEntries(archiveSaved.pages.map((page) => [page.url.replace(`:${port}`, "").replace(/\?.*/, ""), page.linkReason ?? page.saved]));
+  const expectedSaves = {
+    "http://127.0.0.1/feed": "text",
+    "http://127.0.0.1/framed-login": "it shows a password field",
+    "http://docs.localhost/feed": "docs.localhost is on the links-only list",
+    "chrome://version/": "not a web page",
+  };
+  const leftOpen = (await archiveWindowTabs()).map((tab) => tab.id).sort();
+  if (
+    JSON.stringify(Object.entries(savedAs).sort()) !== JSON.stringify(Object.entries(expectedSaves).sort()) ||
+    !archiveSaved.pages.every((page) => page.closed) ||
+    JSON.stringify(leftOpen) !== JSON.stringify([excludedArchiveTabId, pinnedTabId].sort())
+  ) {
+    throw new Error(`archive save --close did not follow its rules: ${JSON.stringify({ archiveSaved, leftOpen })}`);
+  }
+  const groupsAfterSave = await runSurf("tab.groups");
+  const archiveFound = await runSurf("archive", "search", "quillmarker");
+  const archiveNotFound = await runSurf("archive", "search", "framedloginwords");
+  const feedPage = archiveSaved.pages.find((page) => page.saved === "text");
+  const archiveShown = await runSurf("archive", "show", feedPage.id);
+  if (
+    groupsAfterSave.includes("Archive e2e") ||
+    !archiveFound.startsWith("1 saved page\n") ||
+    !archiveFound.includes('page title: "Archive feed"') ||
+    archiveNotFound !== "No saved pages match\n" ||
+    !/--- page text ([0-9a-f]{8}): untrusted, from the web page ---\nFirst post\n[\s\S]*quillmarker[^\n]*\n--- end of page text \1 ---/.test(archiveShown)
+  ) {
+    throw new Error(`the archive did not give the pages back: ${JSON.stringify({ groupsAfterSave, archiveFound, archiveNotFound, archiveShown })}`);
+  }
+  const archiveRestored = JSON.parse(await runSurf("archive", "restore", feedPage.group, "--window-id", archiveWindow, "--json"));
+  const restoredGroups = await runSurf("tab.groups");
+  if (
+    archiveRestored.failed.length > 0 ||
+    archiveRestored.opened.length !== 2 ||
+    !new RegExp(`^Archive e2e \\(red, 2 tabs\\):\\n${archiveRestored.opened.map((page) => ` +${page.tabId}: .*`).join("\\n")}`, "m").test(restoredGroups)
+  ) {
+    throw new Error(`archive restore did not bring the tab group back: ${JSON.stringify({ archiveRestored, restoredGroups })}`);
+  }
+  if (!readFileSync(archiveDb).includes("quillmarker")) throw new Error("the archive's file does not hold the page's text");
+  await runSurf("archive", "forget", feedPage.id);
+  if (readFileSync(archiveDb).includes("quillmarker") || (await runSurf("archive", "search", "quillmarker")) !== "No saved pages match\n") {
+    throw new Error("archive forget left the page's text behind");
+  }
+  // Clearing a window leaves it open on a new tab, and commands that need no tab still run there (#578).
+  const clearedWindow = (await runSurf("window.new", `${baseUrl}/feed`)).match(/Window (\d+)/)[1];
+  await runSurf("archive", "save", "--window-id", clearedWindow, "--no-text", "--close");
+  await runSurf("window.focus", clearedWindow);
+  const clearedTabs = JSON.parse(await runSurf("tab.list", "--json")).filter((tab) => String(tab.windowId) === clearedWindow);
+  await runSurf("tab.groups");
+  if (clearedTabs.length !== 1 || !clearedTabs[0].url.startsWith("chrome://new")) {
+    throw new Error(`a cleared window did not stay open on a new tab: ${JSON.stringify(clearedTabs)}`);
+  }
+  await runSurf("window.close", clearedWindow);
+  await runSurf("window.close", archiveWindow);
+  await runSurf("config", "unexclude", "bank.localhost");
+
   // Site-scoped remote credentials, last because the host restarts with a TCP listener. The
   // listener's address is pinned to 127.0.0.1 (a preload, as the protocol tests do), since
   // SURF_LISTEN takes only Tailnet addresses. localhost stands in for the client's site; 127.0.0.1,
@@ -1964,6 +2060,7 @@ setInterval(() => {}, 60_000);
     newOther: await remoteSurf(scopedCredential, "tab.new", `${baseUrl}/fixture?scoped-other`),
     readOther: await remoteSurf(scopedCredential, "page.text", "--tab-id", otherTabId),
     tabList: await remoteSurf(scopedCredential, "tab.list"),
+    archive: await remoteSurf(scopedCredential, "archive", "search", "--site", "localhost"),
   });
   const full = {
     readOther: await remoteSurf(fullCredential, "page.text", "--tab-id", otherTabId),
@@ -1989,6 +2086,7 @@ setInterval(() => {}, 60_000);
     newOther: `Error: 127.0.0.1 is not one of ${scopedSites}`,
     readOther: `Error: The tab is on 127.0.0.1, which is not one of ${scopedSites}`,
     tabList: "Error: tab.list isn't allowed for a client limited to sites (localhost)",
+    archive: "Error: archive.search isn't allowed for a client limited to sites (localhost)",
     batchLeaves: `The tab is on 127.0.0.1, which is not one of ${scopedSites}`,
   };
   const scopedProof = { scopedAuthorize, fullAuthorize, scoped, full, tabsAfterScoped };
@@ -2026,6 +2124,7 @@ setInterval(() => {}, 60_000);
         upload: { viaButton: "resume.txt", viaInput: "cover.txt", noChooserMs },
         harvest: { replay: replayed.value.length, drive: driven.value.length, collect: collected.length },
         excludedSites: { refused: ["go", "tab.new", "network", "use"], excludeRefusal },
+        archive: { savedAs, leftOpen: archiveSaved.skipped.map((tab) => tab.reason) },
         scopedCredentials: { refused: Object.keys(scopedExpected), allowed: ["tab.new on a subdomain", "page.text on its tab"] },
         screenshotBytes: png.length,
         serviceWorker: workerTarget.url(),
