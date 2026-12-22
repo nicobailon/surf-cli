@@ -61,6 +61,9 @@ const VERSIONS = [`
   CREATE INDEX tags_by_name ON tags(tag);
   ALTER TABLE pages ADD COLUMN note TEXT;
   ALTER TABLE pages ADD COLUMN tab_id INTEGER;
+  -- Whether a save was to close its tabs. It stays after an undo or a forget, which clear or drop the pages' marks.
+  ALTER TABLE saves ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+  UPDATE saves SET closed = 1 WHERE id IN (SELECT save_id FROM pages WHERE closed <> 0);
   DROP TRIGGER pages_added;
   DROP TRIGGER pages_removed;
   DROP TRIGGER pages_changed;
@@ -175,7 +178,11 @@ class ArchiveStore {
   setClosed(ids, state) {
     this.#transaction(() => {
       const update = this.db.prepare("UPDATE pages SET closed = ? WHERE id = ?");
-      for (const id of ids) update.run(state, id);
+      const ofSave = this.db.prepare("UPDATE saves SET closed = 1 WHERE id = (SELECT save_id FROM pages WHERE id = ?)");
+      for (const id of ids) {
+        update.run(state, id);
+        if (state === CLOSING) ofSave.run(id);
+      }
     });
   }
 
@@ -198,9 +205,9 @@ class ArchiveStore {
       FROM ${JOINED} WHERE group_id = ? ORDER BY save_id, position, pages.id`).all(id);
   }
 
-  /** The newest save made in this browser, whether or not any of its pages are left. */
-  lastSave(browserId) {
-    return this.db.prepare("SELECT * FROM saves WHERE browser_id IS ? ORDER BY id DESC LIMIT 1").get(browserId);
+  /** The newest save in this browser that was to close its tabs, whether or not any of its pages are left. */
+  lastClosingSave(browserId) {
+    return this.db.prepare("SELECT * FROM saves WHERE closed = 1 AND browser_id IS ? ORDER BY id DESC LIMIT 1").get(browserId);
   }
 
   save(id) {

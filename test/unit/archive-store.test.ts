@@ -6,7 +6,12 @@ declare const require: (moduleName: string) => any;
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { ArchiveStore, nodeSupportsArchive } = require("../../native/archive-store.cjs");
+const {
+  ArchiveStore,
+  CLOSED,
+  CLOSING,
+  nodeSupportsArchive,
+} = require("../../native/archive-store.cjs");
 
 describe("archive store", () => {
   let root: string;
@@ -138,13 +143,15 @@ describe("archive store", () => {
     expect(inFile("Bank")).toBe(false);
   });
 
-  it("remembers the last save of each browser after its pages are gone", () => {
+  it("remembers the last save of each browser that closed tabs, after its pages are gone", () => {
     const here = {};
     const id = add({}, {}, here);
-    add({}, {}, { browserId: "other" });
+    store.setClosed([id, add({}, {}, { browserId: "other" })], CLOSING);
+    add({});
+    store.setClosed([id], CLOSED);
     store.forget({ ids: [id] });
-    expect(store.lastSave("browser")).toMatchObject({ id: (here as { id: number }).id });
-    expect(store.lastSave("nowhere")).toBeUndefined();
+    expect(store.lastClosingSave("browser")).toMatchObject({ id: (here as { id: number }).id });
+    expect(store.lastClosingSave("nowhere")).toBeUndefined();
   });
 
   it("tags pages, filters by tag, counts tags, and drops them with the page", () => {
@@ -196,8 +203,13 @@ describe("archive store", () => {
     const { DatabaseSync } = require("node:sqlite");
     const old = new DatabaseSync(file);
     old.exec(fs.readFileSync("test/fixtures/archive-v1.sql", "utf8"));
+    // A later save that left its tab open: undo is still for the first.
+    old.exec(`INSERT INTO saves (id, saved_at, browser_id) VALUES (2, 2000, 'browser');
+      INSERT INTO pages (id, save_id, group_id, url, site, title, position)
+      VALUES (3, 2, 1, 'https://example.net/', 'example.net', 'Left open', 0)`);
     old.close();
     store = new ArchiveStore(root);
+    expect(store.lastClosingSave("browser")).toMatchObject({ id: 1 });
     expect(store.db.prepare("PRAGMA user_version").get().user_version).toBe(2);
     expect(found({ query: "per-seat pric" })).toEqual([1]);
     expect(found({ query: "tide" })).toEqual([2]);
@@ -215,10 +227,10 @@ describe("archive store", () => {
     store.setNote(2, "from version one");
     expect(found({ query: "version" })).toEqual([2]);
     store.forget({ ids: [1] });
-    expect([found({}), inFile("per-seat")]).toEqual([[2], false]);
+    expect([found({}), inFile("per-seat")]).toEqual([[3, 2], false]);
     // Opening it again upgrades nothing more.
     new ArchiveStore(root).close();
-    expect(found({})).toEqual([2]);
+    expect(found({})).toEqual([3, 2]);
   });
 
   it("lists a group save by save, each in tab order", () => {

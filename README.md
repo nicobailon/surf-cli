@@ -466,7 +466,7 @@ surf archive search postgres index                  # both words, whole or as th
 surf archive search '"per-seat pricing"' --site example.com --since 30d
 surf archive show a12                               # one page's text; g4 lists a group
 surf archive restore a12 g4                         # open again, in background tabs
-surf archive undo                                   # reopen what the last save closed, in its place and tab group
+surf archive undo                                   # reopen what the last save --close or icon click closed
 surf archive tag a12 g4 --add "pricing,to read"     # then: surf archive search --tag pricing
 surf archive note a12 "Compare with our plan"       # search finds its words
 surf archive move a12 --group "Pricing research"    # to another group, made if there is none

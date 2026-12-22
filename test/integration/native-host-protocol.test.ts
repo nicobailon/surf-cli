@@ -1045,7 +1045,7 @@ describe("native host protocol integration", () => {
       const url = "https://example.test/post?token=%3Credacted%3E";
       expect(await save).toMatchObject({
         code: 0,
-        stdout: `Saved 1 tab to g1 "Pricing"\n  a1  tab 41  text  ${url}\nClosed 1 tab. Reopen: surf archive undo, or after another save surf archive restore g1\n`,
+        stdout: `Saved 1 tab to g1 "Pricing"\n  a1  tab 41  text  ${url}\nClosed 1 tab. Reopen: surf archive undo, or once another save closes tabs surf archive restore g1\n`,
       });
 
       const untrusted =

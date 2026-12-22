@@ -555,6 +555,23 @@ const reasonList = (reasons: string[], noun: string) =>
     ),
   );
 
+/** Reopens a save's closed tabs. `open` are its pages whose tabs an earlier try brought back. */
+async function undoSave(id: string, key: string, open: string[] = []): Promise<void> {
+  const { reopened, stillOpen, failed } = await ask<{
+    reopened: string[];
+    stillOpen: string[];
+    failed: Array<{ id?: string; reason: string }>;
+  }>("undo", { id });
+  const undone: ArchiveSaveNotice = {
+    state: "undone",
+    ids: [...open, ...reopened, ...stillOpen],
+    failed: failed.map(({ reason }) => reason),
+    // A tab group that didn't come back has no id, and nothing is left to retry for it.
+    ...(failed.some((item) => item.id) ? { retry: id } : {}),
+  };
+  await chrome.storage.session.set({ [key]: undone });
+}
+
 function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   if (notice.state === "saving") {
     return el("div", { className: "notice" }, el("p", {}, "Saving your tabs…"));
@@ -564,7 +581,7 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
     return el("div", { className: "notice failed" }, el("p", {}, notice.error), dismiss);
   }
   if (notice.state === "undone") {
-    const { ids, failed } = notice;
+    const { ids, failed, retry } = notice;
     return el(
       "div",
       { className: "notice" },
@@ -574,7 +591,9 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
         el(
           "p",
           {},
-          `${plural(ids.length, "tab")} ${ids.length === 1 ? "is" : "are"} open again. The archive keeps ${ids.length === 1 ? "its page" : "their pages"}.`,
+          ids.length === 0
+            ? "No tab was reopened."
+            : `${plural(ids.length, "tab")} ${ids.length === 1 ? "is" : "are"} open again. The archive keeps ${ids.length === 1 ? "its page" : "their pages"}.`,
         ),
         ...(failed.length > 0
           ? [el("p", { className: "muted" }, "Not reopened:"), reasonList(failed, "tab")]
@@ -583,6 +602,7 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
       el(
         "div",
         {},
+        ...(retry ? [action("Try again", () => undoSave(retry, key, ids))] : []),
         ...(ids.length > 0
           ? [
               action("Forget those pages", () =>
@@ -602,21 +622,7 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   const { id, saved, closed, open, closeError } = notice;
   const undo =
     id && (closed > 0 || closeError)
-      ? [
-          action("Undo", async () => {
-            const { reopened, stillOpen, failed } = await ask<{
-              reopened: string[];
-              stillOpen: string[];
-              failed: Array<{ reason: string }>;
-            }>("undo", { id });
-            const undone: ArchiveSaveNotice = {
-              state: "undone",
-              ids: [...reopened, ...stillOpen],
-              failed: failed.map(({ reason }) => reason),
-            };
-            await chrome.storage.session.set({ [key]: undone });
-          }),
-        ]
+      ? [action("Undo", () => undoSave(id, key))]
       : [];
   const headline =
     saved === 0

@@ -2039,7 +2039,17 @@ setInterval(() => {}, 60_000);
   const pressOnArchivePage = (label) => archivePage.evaluate((text) => {
     [...document.querySelectorAll("button")].find((button) => button.textContent.startsWith(text) && !button.disabled).click();
   }, label);
+  // First an undo whose tabs don't open: the notice offers to try again.
+  await archivePage.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async () => {
+      chrome.runtime.sendMessage = send;
+      return { result: { reopened: [], stillOpen: [], failed: [{ id: "a0", reason: "e2e failure" }] } };
+    };
+  });
   await pressOnArchivePage("Undo");
+  await waitFor(async () => /No tab was reopened\.[\s\S]*e2e failure[\s\S]*Try again/.test(await archiveText("#notice")), "the archive page to offer another try");
+  await pressOnArchivePage("Try again");
   await waitFor(async () => (await archiveText("#notice")).includes("2 tabs are open again. The archive keeps their pages."), "the archive page's undo");
   const undoneTabs = (await iconWindowTabs()).map((tab) => tab.url);
   const nothingLeft = await runSurfExpectingFailure("archive", "undo");

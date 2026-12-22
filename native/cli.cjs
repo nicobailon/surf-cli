@@ -1884,7 +1884,7 @@ const TOOLS = {
         examples: [{ cmd: 'archive move a12 a13 --group "Pricing research"', desc: "Two pages" }],
       },
       "archive undo": {
-        desc: "Reopen the tabs the last save in this browser closed, in their place and tab group; the archive keeps their pages",
+        desc: "Reopen the tabs that the last save to close any in this browser closed, in their place and tab group; the archive keeps their pages",
         args: [],
         examples: [{ cmd: "archive undo", desc: "Run it again to retry a tab that didn't open" }],
       },

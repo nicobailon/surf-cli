@@ -163,6 +163,7 @@ function pageFields(row, url, group, content) {
 function createArchive({ browserId, now = Date.now, openStore = () => new ArchiveStore() }) {
   let opened;
   const store = () => (opened ??= openStore());
+  const undoing = new Set();
 
   /** The page ids that page and group ids stand for, in the order given. */
   function pagesFor(ids) {
@@ -432,9 +433,21 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
    * Brings back the tabs a save closed, where they were. The archive keeps their pages: deleting is
    * the user's to do. Each tab is settled on its own, so running it again retries only what failed.
    */
-  async function reopenSave(chosen, { call, signal }) {
-    const closed = chosen ? store().savePages(chosen.id).filter((page) => page.closed) : [];
-    if (closed.length === 0) throw new Error("Nothing is left to undo: the last save's tabs are open again, it closed none, or its pages were forgotten");
+  async function reopenSave(chosen, context) {
+    if (!chosen) throw new Error("Nothing is left to undo: no save has closed tabs in this browser");
+    // Two at once, from the page and the command, would open every tab twice.
+    if (undoing.has(chosen.id)) throw new Error("This save is being undone already");
+    undoing.add(chosen.id);
+    try {
+      return await reopenClosed(chosen, context);
+    } finally {
+      undoing.delete(chosen.id);
+    }
+  }
+
+  async function reopenClosed(chosen, { call, signal }) {
+    const closed = store().savePages(chosen.id).filter((page) => page.closed);
+    if (closed.length === 0) throw new Error("Nothing is left to undo: the tabs of the last save that closed any are open again, or its pages were forgotten");
     const { tabs } = await call("LIST_TABS", {}, 10_000);
     // The tab a page came from, when it is open after all. A close the browser never confirmed may not
     // have happened, and tab ids change with a browser restart, so then the address will do too.
@@ -479,7 +492,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     return result;
   }
 
-  const undo = (args, context) => reopenSave(store().lastSave(browserId()), context);
+  const undo = (args, context) => reopenSave(store().lastClosingSave(browserId()), context);
 
   /** Each window's archive page undoes the save it shows, which another window's may have followed. */
   function undoForUser({ id }, context) {

@@ -660,7 +660,30 @@ describe("organising the archive and undoing a save", () => {
     expect(browser.urls().sort()).toEqual([url(1), url(2), url(3)]);
   });
 
-  it("has nothing to undo after a save that left its tabs open", async () => {
+  it("undoes the last save that closed tabs, past later ones that left theirs open", async () => {
+    const browser = liveBrowser(three());
+    const { save } = await run("save", { close: true }, browser.call);
+    await run("save", {}, liveBrowser([tab(7, url(7))]).call);
+    expect(await run("undo", {}, browser.call)).toMatchObject({
+      save,
+      reopened: ["a1", "a2", "a3"],
+    });
+    await expect(run("undo", {}, browser.call)).rejects.toThrow("Nothing is left to undo");
+    expect(browser.urls()).toHaveLength(3);
+  });
+
+  it("opens each tab once when a save is undone twice at the same time", async () => {
+    const browser = liveBrowser(three());
+    const { save } = await run("save", { close: true }, browser.call);
+    const [first, second] = await Promise.allSettled([
+      run("undo", {}, browser.call),
+      archive.runForUser("undo", { id: save }, { call: browser.call }),
+    ]);
+    expect([first.status, second.status]).toEqual(["fulfilled", "rejected"]);
+    expect(browser.urls()).toHaveLength(3);
+  });
+
+  it("has nothing to undo when no save closed tabs in this browser", async () => {
     const browser = liveBrowser(three());
     await run("save", {}, browser.call);
     await expect(run("undo", {}, browser.call)).rejects.toThrow("Nothing is left to undo");
