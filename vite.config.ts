@@ -20,6 +20,7 @@ export default defineConfig({
         "service-worker/index": resolve(__dirname, "src/service-worker/index.ts"),
         "content/index": resolve(__dirname, "src/content/index.ts"),
         "options/options": resolve(__dirname, "src/options/options.html"),
+        "archive/archive": resolve(__dirname, "src/archive/archive.html"),
       },
       output: {
         entryFileNames: "[name].js",
@@ -57,10 +58,11 @@ export default defineConfig({
           }
         }
 
-        const srcOptions = resolve(__dirname, "dist/src/options/options.html");
-        const destOptions = resolve(__dirname, "dist/options/options.html");
-        if (existsSync(srcOptions)) {
-          cpSync(srcOptions, destOptions);
+        for (const page of ["options/options.html", "archive/archive.html"]) {
+          const src = resolve(__dirname, "dist/src", page);
+          if (existsSync(src)) {
+            cpSync(src, resolve(__dirname, "dist", page));
+          }
         }
 
         rmSync(resolve(__dirname, "dist/src"), { recursive: true, force: true });

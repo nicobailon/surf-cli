@@ -166,10 +166,41 @@ class ArchiveStore {
   }
 
   /**
-   * Pages matching every filter given: best match first with a query, else newest first. Each has
+   * Pages matching every filter given: best match first with a query, else the newest save first, in tab order. Each has
    * an excerpt; with a query its matching words are between \u0002 and \u0003.
    */
-  search({ query, site, groupId, since, before, limit, offset = 0 }) {
+  search({ limit, offset = 0, ...filters }) {
+    const { query } = filters;
+    const { from, values } = this.#matching(filters);
+    const excerpt = query === undefined ? "substr(pages.text, 1, 240)" : "snippet(page_index, 2, char(2), char(3), '…', 32)";
+    const order = query === undefined ? "save_id DESC, group_id DESC, position, pages.id" : "bm25(page_index, 8, 2, 1), saved_at DESC";
+    const { total } = this.db.prepare(`SELECT count(*) AS total ${from}`).get(...values);
+    const pages = this.db.prepare(`SELECT pages.id, group_id, groups.name AS group_name, groups.color AS group_color,
+      (SELECT count(*) FROM pages AS others WHERE others.group_id = pages.group_id) AS group_size,
+      pages.url, site, pages.title, pages.text IS NOT NULL AS has_text, link_reason, saved_at, browser_id,
+      ${excerpt} AS excerpt ${from} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...values, limit, offset);
+    return { total, pages };
+  }
+
+  /**
+   * The sites of the pages matching the filters, those with the most pages first. Each is counted
+   * with its subdomains, because filtering by a site gives those too.
+   */
+  sites({ limit, ...filters }) {
+    const { from, values } = this.#matching(filters);
+    const hosts = this.db.prepare(`SELECT site, count(*) AS count ${from} GROUP BY site HAVING site IS NOT NULL ORDER BY site`).all(...values);
+    const counts = new Map(hosts.map(({ site }) => [site, 0]));
+    for (const { site, count } of hosts) {
+      const labels = site.split(".");
+      for (const index of labels.keys()) {
+        const parent = labels.slice(index).join(".");
+        if (counts.has(parent)) counts.set(parent, counts.get(parent) + count);
+      }
+    }
+    return [...counts].map(([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count).slice(0, limit);
+  }
+
+  #matching({ query, site, groupId, since, before }) {
     const where = [];
     const values = [];
     if (query !== undefined) {
@@ -192,14 +223,8 @@ class ArchiveStore {
       where.push("saved_at < ?");
       values.push(before);
     }
-    const from = `FROM ${JOINED}${query === undefined ? "" : " JOIN page_index ON page_index.rowid = pages.id"}
-      ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}`;
-    const excerpt = query === undefined ? "substr(pages.text, 1, 240)" : "snippet(page_index, 2, char(2), char(3), '…', 32)";
-    const order = query === undefined ? "saved_at DESC, pages.id DESC" : "bm25(page_index, 8, 2, 1), saved_at DESC";
-    const { total } = this.db.prepare(`SELECT count(*) AS total ${from}`).get(...values);
-    const pages = this.db.prepare(`SELECT pages.id, group_id, groups.name AS group_name, pages.url, pages.title, pages.text IS NOT NULL AS has_text, link_reason, saved_at, browser_id,
-      ${excerpt} AS excerpt ${from} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...values, limit, offset);
-    return { total, pages };
+    return { values, from: `FROM ${JOINED}${query === undefined ? "" : " JOIN page_index ON page_index.rowid = pages.id"}
+      ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}` };
   }
 
   /**

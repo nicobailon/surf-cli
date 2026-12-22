@@ -133,17 +133,6 @@ function skillCommands() {
   return { used, unknown };
 }
 
-// The skill gets these once the user approves its new text. The third tab-archive PR adds that
-// text and removes this exemption.
-const awaitingSkill = new Set([
-  "archive save",
-  "archive search",
-  "archive show",
-  "archive restore",
-  "archive forget",
-  "archive private",
-]);
-
 describe("Surf skill command coverage", () => {
   it("parses the CLI's public command list", () => {
     expect(commands.size).toBeGreaterThan(100);
@@ -152,7 +141,7 @@ describe("Surf skill command coverage", () => {
 
   it("names only commands the CLI has, and every command it has", () => {
     const { used, unknown } = skillCommands();
-    const missing = [...commands].filter((name) => !used.has(name) && !awaitingSkill.has(name));
+    const missing = [...commands].filter((name) => !used.has(name));
     expect({ unknown, missing }).toEqual({ unknown: [], missing: [] });
   });
 });

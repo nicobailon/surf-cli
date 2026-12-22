@@ -4,6 +4,11 @@ app.innerHTML = `
   <h1 style="font-size: 1.5rem; font-weight: bold; margin-bottom: 1.5rem;">Surf Settings</h1>
   
   <section style="margin-bottom: 2rem;">
+    <h2 style="font-size: 1.125rem; font-weight: 600; margin-bottom: 1rem;">Tab archive</h2>
+    <p>Click Surf's toolbar icon to save this window's tabs and close them. <a href="/archive/archive.html" style="color: inherit;">Open the archive</a></p>
+  </section>
+
+  <section style="margin-bottom: 2rem;">
     <h2 style="font-size: 1.125rem; font-weight: 600; margin-bottom: 1rem;">Debug Mode</h2>
     <label style="display: flex; align-items: center; gap: 0.5rem;">
       <input type="checkbox" id="debug-mode" style="width: 1rem; height: 1rem;" />

@@ -107,7 +107,7 @@ function formatSave(result) {
   const lines = [`Saved ${count(pages.length, "tab")}${groups.length > 0 ? ` to ${groups.map(groupLabel).join(", ")}` : ""}`];
   for (const page of pages) lines.push(`  ${page.id}  tab ${page.tabId}  ${page.saved === "text" ? "text" : `link only (${page.linkReason})`}  ${page.url}`);
   if (closeError) lines.push(`The browser didn't confirm closing them (${closeError}); surf tab.list shows which are open.`);
-  if (closed.length > 0) lines.push(`Closed ${count(closed.length, "tab")}. Reopen: surf archive restore ${[...new Set(closed.map((page) => page.group))].join(" ")}`);
+  if (closed.length > 0) lines.push(`Closed ${count(closed.length, "tab")}. Reopen: surf archive restore ${result.reopen.join(" ")}`);
   if (open.length > 0) lines.push("Saved but left open:", ...open.map(({ tabId, openReason }) => `  tab ${tabId}: ${openReason}`));
   if (skipped.length > 0) lines.push("Left open, not saved:", ...skipped);
   return lines.join("\n");

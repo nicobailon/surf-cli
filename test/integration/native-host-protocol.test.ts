@@ -1104,6 +1104,42 @@ describe("native host protocol integration", () => {
       ]);
     });
 
+    it("answers the toolbar icon and the archive page under the extension's own request ids", async () => {
+      const { env, host } = await archiveHost();
+      fs.writeFileSync(
+        path.join(env.HOME, "surf.json"),
+        JSON.stringify({ exclude: ["mybank.com"] }),
+      );
+      const reply = (id: string) => host.waitForMessage((message) => message.id === id, id);
+      host.send({
+        type: "ARCHIVE_REQUEST",
+        id: "ext-1",
+        command: "save",
+        args: { tabs: [1, 2], close: true },
+      });
+      const tabs = [
+        listedTab(1, "https://example.test/post"),
+        listedTab(2, "https://app.mybank.com/"),
+      ];
+      await answer(host, "ARCHIVE_LIST_TABS", () => ({ tabs, groups: [] }));
+      await answer(host, "ARCHIVE_READ_TAB", () => ({ text: "Saved from the icon" }));
+      const close = await answer(host, "ARCHIVE_CLOSE_TABS", () => ({ kept: [] }));
+      expect(close.tabs).toMatchObject([{ tabId: 1 }]);
+      expect(await reply("ext-1")).toEqual({
+        id: "ext-1",
+        result: { saved: 1, closed: 1, open: ["mybank.com is excluded (surf config exclude)"] },
+      });
+
+      const search = { type: "ARCHIVE_REQUEST", command: "search", args: { query: "icon" } };
+      host.send({ ...search, id: "ext-2" });
+      expect(await reply("ext-2")).toMatchObject({ result: { total: 1 } });
+      host.send({ ...search, id: "ext-3", command: "show" });
+      expect(await reply("ext-3")).toEqual({
+        id: "ext-3",
+        error: "Unknown archive request: show",
+      });
+    });
+
     it("refuses to reopen a page on a site excluded since it was saved", async () => {
       const { env, host } = await archiveHost();
       const save = runCli(["archive", "save", "--no-text"], host.socketPath, env);

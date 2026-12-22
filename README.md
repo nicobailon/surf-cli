@@ -445,7 +445,16 @@ surf tab.group --name "Work" --color blue
 
 ### Tab archive
 
-Save tabs with the text of their pages, close them, and find them again later by any word that was on the page. The archive is one file on this computer, `~/.surf/state/archive/archive.db`. It needs Node 22.16 or newer (or 24 and newer), and the browser open: Surf's native host, which runs with it, is the only program that opens the file.
+Click Surf's toolbar icon to save this window's tabs with the text of their pages and close them, then find them again later by any word that was on the page. The archive is one file on this computer, `~/.surf/state/archive/archive.db`. It needs Node 22.16 or newer (or 24 and newer), and the browser open: Surf's native host, which runs with it, is the only program that opens the file.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/archive-page-dark.png">
+  <img src="docs/images/archive-page-light.png" alt="The archive page after a save: a notice of what was saved and what stayed open, a search box, site and date filters, and the saved pages by group" width="700">
+</picture>
+
+The click saves every tab in the window, or only the selected ones when several are selected, and brings the archive page to the front. There you can search, filter by site and by when a page was saved, reopen a page or a whole group, and forget pages, their text or a whole site. The page stays open when you clear a window; to see it without saving anything, right-click the icon, choose Options, then "Open the archive".
+
+Agents use the same archive from the command line, by the same rules, but their saves leave tabs open unless they add `--close`:
 
 ```bash
 surf archive save                                   # the front window's tabs, or its selected ones; they stay open
@@ -463,13 +472,13 @@ surf archive forget --site example.com              # delete a site's pages
 
 A browser tab group is saved as a group of its own, and `restore` brings it back with its name and color. Other tabs saved together share one group; `--group` puts them in a group you name instead. Reopening a page doesn't remove it from the archive. It brings back the page, not typed text, scroll position or the Back history.
 
-A tab closes only after its page is on disk. If a page can't be saved, or the tab has moved to another page since, it stays open.
+A tab closes only after its page is on disk. A window that would lose its last tab gets the archive page. If a page can't be saved, or the tab has moved to another page since, it stays open.
 
 #### What is saved from which tab
 
-| Tab | Saved | Closed by `--close` |
+| Tab | Saved | Closed by the icon or `--close` |
 |-----|-------|---------------------|
-| Pinned, incognito, or empty (new-tab page) | Nothing | No |
+| Pinned, incognito, empty (new-tab page), or the archive page | Nothing | No |
 | With an address over 32,768 characters, such as a large `data:` page | Nothing | No |
 | On a site you excluded with `surf config exclude` | Nothing | No |
 | On a site on the links-only list | Link and title | Yes |

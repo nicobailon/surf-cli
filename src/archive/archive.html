@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tab archive</title>
+    <link rel="icon" href="/icons/icon-48.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --page: #f6f8f8;
+        --surface: #ffffff;
+        --text: #12211f;
+        --muted: #5a6b69;
+        --line: #dce4e3;
+        --accent: #0b6b74;
+        --accent-soft: #e0f3f3;
+        --mark: #ffe9a8;
+        --danger: #b3261e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #14191a;
+          --surface: #1d2426;
+          --text: #e8efee;
+          --muted: #9db0ae;
+          --line: #323c3e;
+          --accent: #6fd6dc;
+          --accent-soft: #1f3b3e;
+          --mark: #6b5510;
+          --danger: #ff9a92;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--page);
+        color: var(--text);
+        font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      #app { max-width: 980px; margin: 0 auto; padding: 32px 24px 48px; }
+      .columns { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; margin-top: 20px; }
+
+      header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+      h1 { font-size: 24px; margin: 0 0 16px; letter-spacing: -0.01em; }
+      h2 { font-size: 15px; margin: 0; }
+      .muted, .meta { color: var(--muted); font-size: 13px; }
+      button, input, select { font: inherit; color: inherit; }
+      button {
+        border: 0;
+        background: none;
+        padding: 4px 8px;
+        border-radius: 6px;
+        color: var(--accent);
+        cursor: pointer;
+      }
+      button:hover { background: var(--accent-soft); }
+      button[aria-busy="true"] { opacity: 0.6; cursor: default; }
+      button.quiet { color: var(--muted); }
+      button.quiet:hover { color: var(--danger); background: none; }
+      button.danger { color: var(--danger); }
+      button.solid { background: var(--accent); color: var(--surface); padding: 6px 14px; }
+      button.solid.danger { background: var(--danger); }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      #results:focus { outline: none; }
+      #search {
+        width: 100%;
+        padding: 12px 14px;
+        font-size: 17px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      .filters h2 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 0 4px 8px; }
+      .filters > div + div { margin-top: 20px; }
+      .filter {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        font-size: 14px;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .filter[aria-pressed="true"] { background: var(--accent-soft); font-weight: 600; }
+      .filter span { color: var(--muted); font-weight: 400; }
+      .filters button.danger { font-size: 13px; text-align: left; }
+      @media (max-width: 720px) {
+        .columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+        .filters > div > div { display: flex; flex-wrap: wrap; }
+        .filter { width: auto; }
+        .filters > div + div { margin-top: 10px; }
+      }
+      .notice {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+        justify-content: space-between;
+        background: var(--accent-soft);
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-bottom: 20px;
+      }
+      .notice.failed { background: var(--surface); border: 1px solid var(--danger); }
+      .notice p { margin: 0; }
+      .notice ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+      section { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 16px; }
+      .group-head { display: flex; align-items: center; gap: 10px; padding: 10px 8px 10px 16px; }
+      .group-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+      ul.pages { list-style: none; margin: 0; padding: 0; }
+      ul.pages > li {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 10px 8px 10px 16px;
+        border-top: 1px solid var(--line);
+      }
+      .page { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .title { color: var(--text); font-weight: 550; text-decoration: none; text-align: left; padding: 0; }
+      .title:hover { color: var(--accent); background: none; text-decoration: underline; }
+      .excerpt { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+      mark { background: var(--mark); color: var(--text); border-radius: 3px; padding: 0 1px; }
+      .empty { text-align: center; padding: 48px 16px; }
+      .more { display: block; margin: 0 auto 24px; }
+      footer { border-top: 1px solid var(--line); margin-top: 28px; padding-top: 16px; }
+      dialog {
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--surface);
+        color: var(--text);
+        padding: 20px;
+        max-width: 420px;
+      }
+      dialog::backdrop { background: rgb(0 0 0 / 40%); }
+      dialog p { margin: 0 0 16px; }
+      dialog form { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    </style>
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <h1>Tab archive</h1>
+        <span id="total" class="muted" role="status"></span>
+      </header>
+      <div id="notice" aria-live="polite"></div>
+      <div id="error" role="alert"></div>
+      <input id="search" type="search" placeholder="Search the pages you saved" aria-label="Search the pages you saved" autofocus />
+      <div class="columns">
+        <nav class="filters" aria-label="Filters">
+          <div role="group" aria-labelledby="sites-label">
+            <h2 id="sites-label">Sites</h2>
+            <div id="sites"></div>
+          </div>
+          <div role="group" aria-labelledby="saved-label">
+            <h2 id="saved-label">Saved</h2>
+            <div id="saved"></div>
+          </div>
+        </nav>
+        <div id="results" tabindex="-1"></div>
+      </div>
+      <footer class="muted">
+        Pages are saved with their text in a file on this computer. Mail and account sites, and pages showing a password
+        field, are saved as links only. Surf can't recognise other private pages, such as a work dashboard or a
+        document: forget them here, or run <code>surf archive private add &lt;site&gt;</code> to keep a site's text out.
+      </footer>
+    </main>
+    <dialog id="confirm">
+      <p id="confirm-text"></p>
+      <form method="dialog" id="confirm-buttons"></form>
+    </dialog>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
