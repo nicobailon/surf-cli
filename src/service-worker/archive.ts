@@ -22,10 +22,14 @@ export type ArchiveTab = {
   incognito: boolean;
   discarded: boolean;
   frozen: boolean;
+  archivePage: boolean;
 };
 
 // A tab that is still opening its first page has only a pendingUrl.
 const tabUrl = (tab: chrome.tabs.Tab): string => tab.url || tab.pendingUrl || "";
+
+export const archivePageUrl = (): string => chrome.runtime.getURL("archive/archive.html");
+const isArchivePage = (tab: chrome.tabs.Tab): boolean => tabUrl(tab).startsWith(archivePageUrl());
 
 function describeTab(tab: chrome.tabs.Tab): ArchiveTab {
   return {
@@ -39,6 +43,7 @@ function describeTab(tab: chrome.tabs.Tab): ArchiveTab {
     incognito: tab.incognito,
     discarded: tab.discarded,
     frozen: tab.frozen === true,
+    archivePage: isArchivePage(tab),
   };
 }
 
@@ -143,7 +148,7 @@ async function sha256(text: string): Promise<string> {
 
 /**
  * Closes saved tabs. One that is no longer on the page that was saved, or is pinned now, stays
- * open. A window losing its last tab gets a new one first, so it isn't closed too.
+ * open. A window losing its last tab gets the archive page first, so it isn't closed too.
  */
 export async function closeArchiveTabs({
   tabs,
@@ -163,7 +168,7 @@ export async function closeArchiveTabs({
   const ids = new Set(closing.map((tab) => tab.id as number));
   for (const windowId of new Set(closing.map((tab) => tab.windowId))) {
     const open = await chrome.tabs.query({ windowId });
-    if (open.every((tab) => ids.has(tab.id as number))) await chrome.tabs.create({ windowId });
+    if (open.every((tab) => ids.has(tab.id as number))) await openArchivePage(windowId);
   }
   // Chrome keeps a closed tab group as a saved group (#577). The archive has the group's name and
   // color, so the tabs leave it before they close.
@@ -179,27 +184,49 @@ export async function closeArchiveTabs({
   return { kept };
 }
 
-/** Opens a saved page in a background tab, never in an incognito window. */
+/** The front window that isn't incognito, if one is open. */
+async function normalWindowId(): Promise<number | undefined> {
+  const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(
+    (window) => !window.incognito,
+  );
+  const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  return (windows.find((window) => window.id === focused?.id) ?? windows[0])?.id;
+}
+
+/**
+ * Brings the window's archive page to its front, opening it if there is none (in its new-tab page,
+ * when it has one), and returns its tab. An incognito window can't show it, so a normal one does.
+ */
+export async function openArchivePage(windowId: number): Promise<number | undefined> {
+  const url = archivePageUrl();
+  let target: number | undefined = windowId;
+  if ((await chrome.windows.get(windowId)).incognito) target = await normalWindowId();
+  if (target === undefined) return (await chrome.windows.create({ url }))?.tabs?.[0]?.id;
+  const tabs = await chrome.tabs.query({ windowId: target });
+  const open = tabs.find(isArchivePage);
+  const tab =
+    open ?? tabs.find((item) => !item.pinned && /^[a-z-]+:\/\/(newtab|new-tab-page)\/?$/i.test(tabUrl(item)));
+  if (tab?.id === undefined) return (await chrome.tabs.create({ windowId: target, url })).id;
+  await chrome.tabs.update(tab.id, { active: true, ...(open ? {} : { url }) });
+  return tab.id;
+}
+
+/** Opens a saved page, in a background tab unless asked, never in an incognito window. */
 export async function openArchiveTab({
   url,
   windowId,
+  active = false,
 }: {
   url: string;
   windowId?: number;
+  active?: boolean;
 }): Promise<{ openedTabId?: number; openedWindowId: number }> {
-  let target = windowId;
-  if (target === undefined) {
-    const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(
-      (window) => !window.incognito,
-    );
-    const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    target = (windows.find((window) => window.id === focused?.id) ?? windows[0])?.id;
-  }
+  const target = windowId ?? (await normalWindowId());
   if (target === undefined) {
     const window = await chrome.windows.create({ url, focused: false });
     return { openedTabId: window?.tabs?.[0]?.id, openedWindowId: window?.id as number };
   }
-  const tab = await chrome.tabs.create({ windowId: target, url, active: false });
+  const tab = await chrome.tabs.create({ windowId: target, url, active });
   return { openedTabId: tab.id, openedWindowId: tab.windowId };
 }
 

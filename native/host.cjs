@@ -950,12 +950,11 @@ async function handleVideoRequest(tool, args, msg, request) {
 
 const archive = createArchive({ browserId: () => browserIdentity?.browserInstanceId ?? null });
 
-function runArchive(tool, args, request) {
-  return archive.run(tool, args, {
-    signal: request.signal,
-    call: (type, fields, timeoutMs) => requestExtensionOrThrow(request, tool, { type, ...fields }, timeoutMs),
-  });
-}
+// request is null for what the user does on the archive page or with the toolbar icon.
+const archiveContext = (request) => ({
+  signal: request?.signal,
+  call: (type, fields, timeoutMs) => requestExtensionOrThrow(request, "archive", { type, ...fields }, timeoutMs),
+});
 
 function positiveId(value, name) {
   if (value === undefined || value === null || value === "") return undefined;
@@ -2305,7 +2304,7 @@ function handleToolRequest(msg, socket, requestContext = requestStorage.getStore
     return;
   }
   if (tool.startsWith("archive.")) {
-    runArchive(tool, args || {}, requestContext)
+    archive.run(tool, args || {}, archiveContext(requestContext))
       .then((result) => sendToolResponse(socket, originalId, { output: JSON.stringify(result) }, null))
       .catch((error) => sendToolResponse(socket, originalId, null, error));
     return;
@@ -3291,6 +3290,13 @@ function processInput() {
         continue;
       }
       
+      if (msg.type === "ARCHIVE_REQUEST") {
+        archive.runForUser(msg.command, msg.args || {}, archiveContext(null))
+          .then((result) => writeMessage({ id: msg.id, result }))
+          .catch((error) => writeMessage({ id: msg.id, error: error.message }));
+        continue;
+      }
+
       if (msg.type === "API_REQUEST") {
         handleApiRequest(msg, writeMessage);
         continue;

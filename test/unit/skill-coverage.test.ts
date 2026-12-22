@@ -133,8 +133,7 @@ function skillCommands() {
   return { used, unknown };
 }
 
-// The skill gets these once the user approves its new text. The third tab-archive PR adds that
-// text and removes this exemption.
+// The skill gets these once the user approves its new text; the PR that adds it removes this exemption.
 const awaitingSkill = new Set([
   "archive save",
   "archive search",

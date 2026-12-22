@@ -81,6 +81,7 @@ type ChromeMock = {
     setBadgeBackgroundColor: ReturnType<typeof vi.fn>;
     setBadgeTextColor: ReturnType<typeof vi.fn>;
     setTitle: ReturnType<typeof vi.fn>;
+    onClicked: { addListener: ReturnType<typeof vi.fn> };
   };
   runtime: {
     sendMessage: ReturnType<typeof vi.fn>;
@@ -222,6 +223,7 @@ export function createChromeMock(): ChromeMock {
       setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
       setBadgeTextColor: vi.fn().mockResolvedValue(undefined),
       setTitle: vi.fn().mockResolvedValue(undefined),
+      onClicked: { addListener: vi.fn() },
     },
     runtime: {
       sendMessage: vi.fn().mockResolvedValue(undefined),

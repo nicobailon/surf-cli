@@ -1,16 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChromeMock, createMockTab, resetChromeMock } from "../../mocks/chrome";
 
-const nativeState = vi.hoisted(() => ({ initNativeMessaging: vi.fn() }));
+const nativeState = vi.hoisted(() => ({ initNativeMessaging: vi.fn(), sendToNativeHost: vi.fn() }));
 vi.mock("../../../src/native/port-manager", () => ({
   initNativeMessaging: nativeState.initNativeMessaging,
   postToNativeHost: vi.fn(),
+  sendToNativeHost: nativeState.sendToNativeHost,
 }));
 
 type Dispatch = (message: Record<string, unknown>) => Promise<any>;
 
 declare const require: (moduleName: string) => any;
 const crypto = require("node:crypto");
+const archivePage = "chrome-extension://mock-id/archive/archive.html";
 const hash = (url: string) => crypto.createHash("sha256").update(url).digest("hex");
 
 /** The handler for messages from the host, in a browser with these tabs. */
@@ -36,6 +38,7 @@ async function browserWith(tabs: Array<Partial<chrome.tabs.Tab>>) {
   chrome.tabs.ungroup = vi.fn().mockResolvedValue(undefined);
   chrome.tabGroups.get = vi.fn(async (id: number) => ({ id, title: "Work", color: "blue" }));
   chrome.windows.getLastFocused = vi.fn().mockResolvedValue({ id: 1 });
+  chrome.windows.get.mockImplementation(async (id: number) => ({ id, incognito: false }));
   await import("../../../src/service-worker/index");
   const dispatch = nativeState.initNativeMessaging.mock.calls[0][0] as Dispatch;
   const change = (id: number, patch: object) => {
@@ -154,7 +157,7 @@ describe("tab archive messages from the host", () => {
     expect(chrome.tabs.remove.mock.calls).toEqual([[3]]);
   });
 
-  it("opens a new tab before it closes a window's last one, so the window stays", async () => {
+  it("opens the archive page before it closes a window's last tab, so the window stays", async () => {
     const { chrome, dispatch } = await browserWith([
       { id: 1, url: "https://a.test/", windowId: 4 },
       { id: 2, url: "https://b.test/", windowId: 5 },
@@ -165,7 +168,7 @@ describe("tab archive messages from the host", () => {
       { tabId: 2, urlHash: hash("https://b.test/") },
     ];
     await dispatch({ type: "ARCHIVE_CLOSE_TABS", tabs });
-    expect(chrome.tabs.create.mock.calls).toEqual([[{ windowId: 4 }]]);
+    expect(chrome.tabs.create.mock.calls).toEqual([[{ windowId: 4, url: archivePage }]]);
     expect(chrome.tabs.create.mock.invocationCallOrder[0]).toBeLessThan(
       chrome.tabs.remove.mock.invocationCallOrder[0],
     );
@@ -185,6 +188,138 @@ describe("tab archive messages from the host", () => {
       openedWindowId: 9,
     });
     expect(chrome.tabs.create).toHaveBeenCalledWith({ windowId: 9, url, active: false });
+  });
+});
+
+describe("the toolbar icon", () => {
+  beforeEach(() => {
+    resetChromeMock();
+    nativeState.sendToNativeHost.mockReset();
+  });
+
+  type Tabs = Array<Partial<chrome.tabs.Tab>>;
+  /** Clicks the icon in window 1 and returns the notice the archive page shows. */
+  async function click(tabs: Tabs, { incognito = false } = {}) {
+    const browser = await browserWith(tabs);
+    const { chrome } = browser;
+    chrome.tabs.create.mockResolvedValue({ id: 90, windowId: 1 });
+    chrome.windows.get.mockResolvedValue({ id: 1, incognito });
+    const listener = chrome.action.onClicked.addListener.mock.calls[0][0];
+    listener({ id: 1, windowId: 1, incognito });
+    const notices = () =>
+      chrome.storage.session.set.mock.calls
+        .map(([values]: [any]) => values.archiveSave)
+        .filter(Boolean);
+    return { ...browser, notices, listener };
+  }
+
+  it("asks the host to save and close the window's tabs, and brings the archive page to the front", async () => {
+    const result = { saved: 2, closed: 2, open: ["pinned tab"] };
+    nativeState.sendToNativeHost.mockResolvedValue({ id: "ext-1", result });
+    const { chrome, notices } = await click([
+      { id: 1, url: "https://a.test/" },
+      { id: 2, url: "https://b.test/" },
+      { id: 3, url: "https://c.test/", pinned: true },
+    ]);
+    await vi.waitFor(() =>
+      expect(notices()).toEqual([{ state: "saving" }, { state: "done", ...result }]),
+    );
+    expect(chrome.tabs.create).toHaveBeenCalledWith({ windowId: 1, url: archivePage });
+    expect(nativeState.sendToNativeHost.mock.calls[0][0]).toEqual({
+      type: "ARCHIVE_REQUEST",
+      command: "save",
+      args: { tabs: [1, 2, 3], close: true },
+    });
+    // The host closes them, once they are saved.
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+  });
+
+  it("saves only the selected tabs, and never the archive page, which it reuses", async () => {
+    nativeState.sendToNativeHost.mockResolvedValue({ result: {} });
+    const { chrome } = await click([
+      { id: 1, url: "https://a.test/", highlighted: true },
+      { id: 2, url: "https://b.test/" },
+      { id: 3, url: archivePage, highlighted: true },
+    ]);
+    await vi.waitFor(() => expect(nativeState.sendToNativeHost).toHaveBeenCalled());
+    expect(nativeState.sendToNativeHost.mock.calls[0][0].args.tabs).toEqual([1]);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(3, { active: true });
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("shows the archive in the window's new-tab page, and saves nothing when there is nothing else", async () => {
+    const { chrome } = await click([{ id: 1, url: "chrome://newtab/" }]);
+    await vi.waitFor(() => expect(chrome.storage.session.remove).toHaveBeenCalled());
+    expect(chrome.tabs.update).toHaveBeenCalledWith(1, { active: true, url: archivePage });
+    expect(nativeState.sendToNativeHost).not.toHaveBeenCalled();
+  });
+
+  it("says nothing was closed when the host isn't running", async () => {
+    nativeState.sendToNativeHost.mockRejectedValue(new Error("Native host not connected"));
+    const { chrome, notices } = await click([{ id: 1, url: "https://a.test/" }]);
+    await vi.waitFor(() =>
+      expect(notices()[1]).toEqual({
+        state: "failed",
+        error:
+          "The save stopped: Surf's native host isn't running. Run surf doctor in a terminal to see why. Tabs that weren't saved are still open.",
+      }),
+    );
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing from an incognito window, and shows why in a normal one", async () => {
+    const { chrome, notices } = await click([{ id: 1, url: "https://a.test/", incognito: true }], {
+      incognito: true,
+    });
+    await vi.waitFor(() => expect(notices()[0]?.state).toBe("failed"));
+    expect(chrome.windows.create).toHaveBeenCalledWith({ url: archivePage });
+    expect(nativeState.sendToNativeHost).not.toHaveBeenCalled();
+  });
+
+  it("runs one save when it is clicked twice", async () => {
+    let finish: (reply: object) => void = () => undefined;
+    nativeState.sendToNativeHost.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { listener, notices } = await click([{ id: 1, url: "https://a.test/" }]);
+    await vi.waitFor(() => expect(nativeState.sendToNativeHost).toHaveBeenCalledTimes(1));
+    listener({ id: 1, windowId: 1, incognito: false });
+    finish({ result: { saved: 1, closed: 1, open: [] } });
+    await vi.waitFor(() => expect(notices().at(-1).state).toBe("done"));
+    expect(nativeState.sendToNativeHost).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the archive page's requests", () => {
+  beforeEach(() => {
+    resetChromeMock();
+    nativeState.sendToNativeHost.mockReset();
+  });
+  const request = { type: "ARCHIVE_PAGE_REQUEST", command: "search", args: { query: "x" } };
+  async function ask(sender: object) {
+    await browserWith([]);
+    const { handleMessage } = await import("../../../src/service-worker/index");
+    return handleMessage(request, sender as chrome.runtime.MessageSender);
+  }
+
+  it("go to the host, and its error comes back", async () => {
+    nativeState.sendToNativeHost.mockResolvedValue({ id: "ext-1", result: { total: 0 } });
+    const page = { id: "mock-extension-id", url: archivePage };
+    expect(await ask(page)).toEqual({ result: { total: 0 } });
+    nativeState.sendToNativeHost.mockResolvedValue({ id: "ext-2", error: "No page a1" });
+    await expect(ask(page)).rejects.toThrow("No page a1");
+  });
+
+  it.each([
+    [{ id: "mock-extension-id", url: "https://evil.test/", tab: { id: 1 } }],
+    [{ id: "mock-extension-id", url: `https://evil.test/?${archivePage}` }],
+    [{ id: "another-extension", url: archivePage }],
+    [{}],
+  ])("are refused from %j", async (sender) => {
+    await expect(ask(sender)).rejects.toThrow("Only Surf's archive page can ask for this");
+    expect(nativeState.sendToNativeHost).not.toHaveBeenCalled();
   });
 });
 

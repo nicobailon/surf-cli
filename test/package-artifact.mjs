@@ -59,6 +59,8 @@ try {
   }
 
   const requiredFiles = [
+    "archive/archive.html",
+    "archive/archive.js",
     "content/index.js",
     "icons/icon-16.png",
     "icons/icon-48.png",

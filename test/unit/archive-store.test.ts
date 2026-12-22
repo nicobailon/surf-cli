@@ -38,7 +38,7 @@ describe("archive store", () => {
         ...page,
       },
       group,
-      { savedAt: 1_000, browserId: "browser", ...save },
+      Object.assign(save, { savedAt: 1_000, browserId: "browser", ...save }),
     ) as number;
   const found = (filter: Record<string, unknown>) =>
     store.search({ limit: 20, ...filter }).pages.map((page: { id: number }) => page.id);
@@ -136,6 +136,35 @@ describe("archive store", () => {
     expect(found({})).toEqual([other]);
     expect(store.groupNamed("Bank")).toBeUndefined();
     expect(inFile("Bank")).toBe(false);
+    // One save was left: the other page's.
+    expect(store.db.prepare("SELECT count(*) AS total FROM saves").get().total).toBe(1);
+  });
+
+  it("lists a group save by save, each in tab order", () => {
+    const group = { name: "Trip" };
+    const [first, second] = [{ savedAt: 1 }, { savedAt: 2 }];
+    const late = add({ position: 9 }, group, first);
+    const early = add({ position: 1 }, group, first);
+    const next = add({ position: 4 }, group, second);
+    const id = store.groupNamed("Trip").id;
+    expect(store.groupPages(id).map((page: { id: number }) => page.id)).toEqual([
+      early,
+      late,
+      next,
+    ]);
+  });
+
+  it("counts the sites of the pages a search matches, most pages first", () => {
+    for (const site of ["b.test", "a.test", "b.test", null]) {
+      add({ site, text: "shared words" });
+    }
+    add({ site: "c.test", text: "other" });
+    expect(
+      store.sites({ query: "shared", limit: 5 }).map((row: object) => Object.values(row)),
+    ).toEqual([
+      ["b.test", 2],
+      ["a.test", 1],
+    ]);
   });
 
   it("never gives a forgotten page's id to another page", () => {

@@ -13,7 +13,7 @@ export function toolbarHealth({
   if (!connected) return { text: "×", color: RED, title: "Host not running · run surf doctor" };
   // A host too old to send its version can't be compared.
   if (!hostVersion || !extensionVersion || hostVersion === extensionVersion) {
-    return { text: "", title: "Connected" };
+    return { text: "", title: "Connected · click to save and close this window's tabs" };
   }
   const extensionIsOlder =
     extensionVersion.localeCompare(hostVersion, undefined, { numeric: true }) < 0;

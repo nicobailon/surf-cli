@@ -90,6 +90,7 @@ describe("saving tabs to the archive", () => {
       tab(4, "https://app.mybank.com/"),
       tab(5, "view-source:https://mybank.com/"),
       tab(6, "chrome://newtab/"),
+      tab(7, "chrome-extension://surf/archive/archive.html", { archivePage: true }),
     ]);
     const result = await run("save", { close: true }, call);
     expect(result.skipped).toEqual([
@@ -98,6 +99,7 @@ describe("saving tabs to the archive", () => {
       { tabId: 4, reason: "mybank.com is excluded (surf config exclude)" },
       { tabId: 5, reason: "mybank.com is excluded (surf config exclude)" },
       { tabId: 6, reason: "empty tab" },
+      { tabId: 7, reason: "Surf's archive page" },
     ]);
     expect(stored().map((page: any) => page.url)).toEqual(["https://example.com/"]);
     // Their text is never read, and they are not among the tabs to close.
@@ -299,6 +301,22 @@ describe("saving tabs to the archive", () => {
     await expect(run("save", { group: "g999" }, first.call)).rejects.toThrow("No group g999");
   });
 
+  it("names what reopens only the tabs this save closed", async () => {
+    const tabs = [1, 2, 3].map((id) => tab(id, `https://example.com/${id}`, { groupId: id % 2 }));
+    const groups = [{ id: 1, title: "Odd", color: "blue" }];
+    const first = await run("save", { close: true }, browser(tabs, {}, { groups }).call);
+    expect(first.reopen).toEqual([first.pages[0].group, first.pages[1].group]);
+    // Tab 1 stays open, so its group would open it twice.
+    const kept = [{ tabId: 1, reason: "it moved" }];
+    const second = await run("save", { close: true }, browser(tabs, {}, { groups, kept }).call);
+    expect(second.reopen).toEqual([second.pages[1].group, second.pages[2].id]);
+    // The group holds an earlier save's pages.
+    const args = { close: true, group: first.pages[0].group };
+    const third = await run("save", args, browser(tabs).call);
+    expect(third.reopen).toEqual(third.pages.map((page: { id: string }) => page.id));
+    expect((await run("save", {}, browser(tabs).call)).reopen).toBeUndefined();
+  });
+
   it("records each save apart, with where its tabs were and which of them closed", async () => {
     const { call } = browser(
       [
@@ -415,6 +433,12 @@ describe("saving tabs to the archive", () => {
       offset = result.page.shownBytes.to;
     } while (offset < 500_000);
     expect(read).toBe(`.${text}`);
+    // Fewer bytes than a character has would show nothing and point to the same place again.
+    for (const maxBytes of [200_001, 3]) {
+      await expect(run("show", { id: pages[0].id, maxBytes }, call)).rejects.toThrow(
+        "max-bytes must be a whole number from 4 to 200000",
+      );
+    }
   });
 
   it("notes a page saved in another browser when it opens here", async () => {
@@ -480,6 +504,87 @@ describe("saving tabs to the archive", () => {
     );
     await run("private", { action: "remove", sites: saved().archive.linksOnly }, null);
     expect(await run("private", {}, null)).toEqual({ sites: [] });
+  });
+});
+
+describe("what the user's icon and archive page get", () => {
+  let root: string;
+  let archive: any;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "surf-archive-user-"));
+    archive = createArchive({ browserId: () => "b", openStore: () => new ArchiveStore(root) });
+  });
+  afterEach(() => {
+    archive.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const replies =
+    (tabs: Tab[], text = "Some text") =>
+    async (type: string, { readTabId }: { readTabId?: number }) => {
+      const tabOf = tabs.find((item) => item.tabId === readTabId);
+      return (
+        {
+          ARCHIVE_LIST_TABS: { tabs, groups: [{ id: 5, title: "Work", color: "red" }] },
+          ARCHIVE_READ_TAB: { tab: tabOf, text },
+          ARCHIVE_CLOSE_TABS: { kept: [{ tabId: 2, reason: "Chrome kept it open" }] },
+        } as Record<string, object>
+      )[type];
+    };
+  const asUser = (name: string, args: object, call?: unknown) =>
+    archive.runForUser(name, args, { call });
+
+  it("saves by the same rules as an agent's save, and reports it in a few words", async () => {
+    const call = replies([
+      tab(1, "https://example.com/1"),
+      tab(2, "https://example.com/2"),
+      tab(3, "https://example.com/3", { pinned: true }),
+      tab(4, "https://example.com/4", { incognito: true }),
+    ]);
+    expect(await asUser("save", { tabs: [1, 2, 3, 4], close: true }, call)).toEqual({
+      saved: 2,
+      closed: 1,
+      open: ["Chrome kept it open", "pinned tab", "incognito tab"],
+    });
+  });
+
+  it("finds pages with the saved address, the matched words marked, and the sites they are from", async () => {
+    const secret = "https://docs.example.com/?token=abc";
+    const tabs = [tab(1, secret, { groupId: 5 }), tab(2, "https://example.com/", { groupId: 5 })];
+    await asUser("save", {}, replies(tabs, "Per-seat pricing\nexplained"));
+    const found = await asUser("search", { query: "pric", site: "docs.example.com" });
+    expect(found).toMatchObject({
+      total: 1,
+      pages: [
+        {
+          url: secret,
+          site: "docs.example.com",
+          group: { name: "Work", color: "red", size: 2 },
+          pageContent: { excerpt: "Per-seat \u0002pricing\u0003 explained" },
+        },
+      ],
+      // Every site of the matches, so another can be picked.
+      sites: [
+        { site: "docs.example.com", count: 1 },
+        { site: "example.com", count: 1 },
+      ],
+    });
+  });
+
+  it("keeps a page of results under the 1 MB a message to the extension may be", async () => {
+    const long = (id: number) => `https://example.com/${id}?q=${"漢".repeat(30_000)}`;
+    const tabs = Array.from({ length: 100 }, (_, index) =>
+      tab(index + 1, long(index), { title: "漢".repeat(2000) }),
+    );
+    await asUser("save", {}, replies(tabs, "漢字 ".repeat(2000)));
+    const reply = await asUser("search", { limit: 100 });
+    expect(reply.pages).toHaveLength(100);
+    expect(new TextEncoder().encode(JSON.stringify(reply)).length).toBeLessThan(1_000_000);
+  });
+
+  it("runs only what the page and the icon need", async () => {
+    for (const name of ["show", "private", "constructor"]) {
+      await expect(asUser(name, {})).rejects.toThrow(`Unknown archive request: ${name}`);
+    }
   });
 });
 

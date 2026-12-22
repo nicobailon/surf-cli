@@ -56,7 +56,7 @@ export function initNativeMessaging(
   connect();
 }
 
-export function sendToNativeHost(msg: any): Promise<any> {
+export function sendToNativeHost(msg: any, timeoutMs = 10000): Promise<any> {
   return new Promise((resolve, reject) => {
     if (!nativePort) {
       reject(new Error("Native host not connected"));
@@ -80,7 +80,7 @@ export function sendToNativeHost(msg: any): Promise<any> {
         pendingNativeRequests.delete(id);
         reject(new Error("Native host request timeout"));
       }
-    }, 10000);
+    }, timeoutMs);
   });
 }
 

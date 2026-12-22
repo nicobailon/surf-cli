@@ -19,6 +19,7 @@ import {
 } from "../utils/readiness-poll";
 import { initNativeMessaging, postToNativeHost } from "../native/port-manager";
 import { closeArchiveTabs, groupArchiveTabs, listArchiveTabs, openArchiveTab, readArchiveTab } from "./archive";
+import { handleArchivePageRequest, saveFromIcon } from "./archive-user";
 import { deviceBoundSite, noteDeviceBound } from "./device-bound";
 import { buildSemanticVision, fetchSemanticVisionIcon } from "./semantic-vision";
 
@@ -3784,6 +3785,9 @@ export async function handleMessage(
       return { success: true, closed: tabIds };
     }
 
+    case "ARCHIVE_PAGE_REQUEST":
+      return handleArchivePageRequest(message, sender);
+
     case "ARCHIVE_LIST_TABS":
       return listArchiveTabs(message);
 
@@ -4761,6 +4765,10 @@ export async function handleMessage(
       throw new Error(`Unknown message type: ${message.type}`);
   }
 }
+
+chrome.action.onClicked.addListener((tab) => {
+  saveFromIcon(tab).catch((error) => debugLog("Saving from the toolbar icon failed:", error));
+});
 
 chrome.runtime.onInstalled.addListener((details) => {
   debugLog("Extension installed/updated:", details.reason);

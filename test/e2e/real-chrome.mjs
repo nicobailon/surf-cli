@@ -811,7 +811,7 @@ setInterval(() => {}, 60_000);
     }, `${label} badge (last seen ${JSON.stringify(seen)})`, 4_000);
     console.log(`toolbar ${label}: ${JSON.stringify(seen)}`);
   };
-  await expectToolbar({ text: "", title: "Connected" }, "connected");
+  await expectToolbar({ text: "", title: "Connected · click to save and close this window's tabs" }, "connected");
   const directText = await worker.evaluate(
     async (tabId) => await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT" }, { frameId: 0 }),
     fixtureTab.id,
@@ -2004,16 +2004,55 @@ setInterval(() => {}, 60_000);
   if (readFileSync(archiveDb).includes("quillmarker") || (await runSurf("archive", "search", "quillmarker")) !== "No saved pages match\n") {
     throw new Error("archive forget left the page's text behind");
   }
-  // Clearing a window leaves it open on a new tab, and commands that need no tab still run there (#578).
+  // Clearing a window leaves it open on the archive page, and commands that need no tab still run there (#578).
+  const archivePageUrl = `chrome-extension://${extensionId}/archive/archive.html`;
   const clearedWindow = (await runSurf("window.new", `${baseUrl}/feed`)).match(/Window (\d+)/)[1];
   await runSurf("archive", "save", "--window-id", clearedWindow, "--no-text", "--close");
   await runSurf("window.focus", clearedWindow);
   const clearedTabs = JSON.parse(await runSurf("tab.list", "--json")).filter((tab) => String(tab.windowId) === clearedWindow);
   await runSurf("tab.groups");
-  if (clearedTabs.length !== 1 || !clearedTabs[0].url.startsWith("chrome://new")) {
-    throw new Error(`a cleared window did not stay open on a new tab: ${JSON.stringify(clearedTabs)}`);
+  if (clearedTabs.length !== 1 || clearedTabs[0].url !== archivePageUrl) {
+    throw new Error(`a cleared window did not stay open on the archive page: ${JSON.stringify(clearedTabs)}`);
   }
   await runSurf("window.close", clearedWindow);
+
+  // The toolbar icon: saves and closes its window's tabs, but not the excluded one, and shows them
+  // on the archive page, where the user searches, reopens and forgets.
+  const iconWindow = (await runSurf("window.new", `${baseUrl}/feed?icon`)).match(/Window (\d+)/)[1];
+  await runSurf("config", "unexclude", "bank.localhost");
+  await runSurf("tab.new", `http://bank.localhost:${port}/feed?icon`, "--window-id", iconWindow);
+  await runSurf("config", "exclude", "bank.localhost");
+  await runSurf("tab.new", `${baseUrl}/list?icon`, "--window-id", iconWindow);
+  const pageAt = async (url) => (await browser.pages()).find((page) => page.url() === url);
+  await waitFor(() => pageAt(`${baseUrl}/list?icon`), "the icon window's page");
+  const clickedPage = await pageAt(`${baseUrl}/list?icon`);
+  await clickedPage.bringToFront();
+  await clickedPage.triggerExtensionAction((await browser.extensions()).get(extensionId));
+  const iconWindowTabs = async () =>
+    JSON.parse(await runSurf("tab.list", "--json")).filter((tab) => String(tab.windowId) === iconWindow);
+  await waitFor(async () => (await iconWindowTabs()).length === 2, "the icon to close the window's tabs");
+  const archivePage = await pageAt(archivePageUrl);
+  const archiveText = (selector) => archivePage.evaluate((css) => document.querySelector(css)?.innerText ?? "", selector);
+  await waitFor(async () => (await archiveText("#notice")).includes("Saved and closed 2 tabs."), "the archive page's notice");
+  await archivePage.type("#search", "quillmar");
+  await waitFor(async () => (await archiveText("#total")) === "1 page" && (await archiveText("#results mark")) === "quillmarker", "the archive page's search");
+  const iconProof = { tabs: await iconWindowTabs(), notice: await archiveText("#notice"), results: await archiveText("#results") };
+  if (
+    !iconProof.tabs.some((tab) => tab.url === archivePageUrl && tab.active) ||
+    !iconProof.tabs.some((tab) => tab.url.includes("bank.localhost")) ||
+    !iconProof.notice.includes("bank.localhost is excluded (surf config exclude)") ||
+    !iconProof.results.includes("Archive feed")
+  ) {
+    throw new Error(`the toolbar icon did not save and show the window's tabs: ${JSON.stringify(iconProof)}`);
+  }
+  await archivePage.click("#results .page a");
+  await waitFor(async () => (await iconWindowTabs()).some((tab) => tab.active && tab.url === `${baseUrl}/feed?icon`), "a click on a saved page to reopen it");
+  await archivePage.bringToFront();
+  await archivePage.click("#results .pages button");
+  await archivePage.click('#confirm button[value="Forget page"]');
+  await waitFor(async () => (await archiveText("#results")).includes("No saved pages match."), "the archive page to forget");
+  if ((await runSurf("archive", "search", "quillmarker")) !== "No saved pages match\n") throw new Error("a page forgotten on the archive page is still found");
+  await runSurf("window.close", iconWindow);
   await runSurf("window.close", archiveWindow);
   await runSurf("config", "unexclude", "bank.localhost");
 
