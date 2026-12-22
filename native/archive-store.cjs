@@ -182,10 +182,22 @@ class ArchiveStore {
     return { total, pages };
   }
 
-  /** The sites of the pages matching the filters, those with the most pages first. */
+  /**
+   * The sites of the pages matching the filters, those with the most pages first. Each is counted
+   * with its subdomains, because filtering by a site gives those too.
+   */
   sites({ limit, ...filters }) {
     const { from, values } = this.#matching(filters);
-    return this.db.prepare(`SELECT site, count(*) AS count ${from} GROUP BY site HAVING site IS NOT NULL ORDER BY count DESC, site LIMIT ?`).all(...values, limit);
+    const hosts = this.db.prepare(`SELECT site, count(*) AS count ${from} GROUP BY site HAVING site IS NOT NULL ORDER BY site`).all(...values);
+    const counts = new Map(hosts.map(({ site }) => [site, 0]));
+    for (const { site, count } of hosts) {
+      const labels = site.split(".");
+      for (const index of labels.keys()) {
+        const parent = labels.slice(index).join(".");
+        if (counts.has(parent)) counts.set(parent, counts.get(parent) + count);
+      }
+    }
+    return [...counts].map(([site, count]) => ({ site, count })).sort((a, b) => b.count - a.count).slice(0, limit);
   }
 
   #matching({ query, site, groupId, since, before }) {

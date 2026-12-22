@@ -167,6 +167,22 @@ describe("archive store", () => {
     ]);
   });
 
+  it("counts a site with its subdomains, as filtering by it does", () => {
+    for (const site of ["docs.a.test", "docs.a.test", "a.test", "nota.test", "x.docs.a.test"]) {
+      add({ site });
+    }
+    const counted = store.sites({ limit: 9 });
+    expect(counted.map((row: object) => Object.values(row))).toEqual([
+      ["a.test", 4],
+      ["docs.a.test", 3],
+      ["nota.test", 1],
+      ["x.docs.a.test", 1],
+    ]);
+    for (const { site, count } of counted) {
+      expect(store.search({ site, limit: 1 }).total).toBe(count);
+    }
+  });
+
   it("never gives a forgotten page's id to another page", () => {
     const id = add({});
     store.forget({ ids: [id] });

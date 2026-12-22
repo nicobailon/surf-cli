@@ -4,4 +4,5 @@ export type ArchiveSaveNotice =
   | { state: "failed"; error: string }
   | { state: "done"; saved: number; closed: number; open: string[]; closeError?: string };
 
-export const saveNoticeKey = (windowId: number): string => `archiveSave:${windowId}`;
+export const SAVE_NOTICE_PREFIX = "archiveSave:";
+export const saveNoticeKey = (windowId: number): string => `${SAVE_NOTICE_PREFIX}${windowId}`;

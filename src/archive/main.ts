@@ -1,11 +1,13 @@
 // The archive page: finds, reopens and forgets saved pages. It reads and changes the archive only by
 // asking the service worker, which asks the native host. Everything a web page wrote (titles,
 // excerpts, addresses) is put in as text, never as HTML.
-import { type ArchiveSaveNotice, saveNoticeKey } from "./save-notice";
+import { type ArchiveSaveNotice, SAVE_NOTICE_PREFIX, saveNoticeKey } from "./save-notice";
 
 type SavedPage = {
   id: string;
   url: string;
+  /** The address is longer than what is here. */
+  urlCut?: true;
   site: string | null;
   savedAt: string;
   saved: "text" | "link";
@@ -47,12 +49,14 @@ const results = byId("results");
 let site: string | undefined;
 let days: number | undefined;
 let shown: SavedPage[] = [];
+let total = 0;
 let latestSearch = 0;
 let drawn = "";
 
 async function ask<T>(command: string, args: object): Promise<T> {
   const reply = await chrome.runtime.sendMessage({ type: "ARCHIVE_PAGE_REQUEST", command, args });
   if (!reply || reply.error) throw new Error(reply?.error ?? "Surf didn't answer");
+  byId("error").replaceChildren();
   return reply.result;
 }
 
@@ -89,20 +93,41 @@ const savedTime = (iso: string) =>
 
 function showError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  byId("notice").replaceChildren(
-    el("div", { className: "notice failed", role: "alert" }, el("p", {}, message)),
-  );
+  byId("error").replaceChildren(el("div", { className: "notice failed" }, el("p", {}, message)));
 }
 
-/** A button that does something slow: it can't be pressed twice, and a failure is shown. */
-function action(label: string, run: () => Promise<unknown>, className = ""): HTMLButtonElement {
-  const button = el("button", { type: "button", className }, label);
+/** Names a control, so that keepFocus finds it again after a redraw. */
+function keyed<T extends HTMLElement>(element: T, key: string): T {
+  element.dataset.key = key;
+  return element;
+}
+
+/**
+ * Redraws part of the page. Keyboard focus that was on a control in it moves to the control now at
+ * `next`, else to the same one, else (it is gone) to the results.
+ */
+function keepFocus(draw: () => void, next?: string): void {
+  const focused = document.activeElement as HTMLElement | null;
+  draw();
+  if (!focused?.dataset.key || focused.isConnected) return;
+  const key = next ?? focused.dataset.key;
+  const again = [...document.querySelectorAll<HTMLElement>("[data-key]")].find((item) => item.dataset.key === key);
+  (again ?? results).focus({ preventScroll: true });
+}
+
+/**
+ * A button that does something slow: pressing it again meanwhile does nothing, and a failure is
+ * shown. It isn't disabled, because a disabled button loses the keyboard's focus.
+ */
+function action(label: string, run: () => Promise<unknown>, className = "", key = label): HTMLButtonElement {
+  const button = keyed(el("button", { type: "button", className }, label), key);
   button.addEventListener("click", () => {
-    button.disabled = true;
+    if (button.ariaBusy === "true") return;
+    button.ariaBusy = "true";
     run()
       .catch(showError)
       .finally(() => {
-        button.disabled = false;
+        button.ariaBusy = null;
       });
   });
   return button;
@@ -156,14 +181,23 @@ function excerptOf(text: string): HTMLParagraphElement {
 
 function pageItem(page: SavedPage): HTMLLIElement {
   const { title, excerpt } = page.pageContent;
-  const link = el("a", { href: "#", title: page.url }, title || page.url);
-  // A real address lets the browser's own open-in-new-tab work. Only a web address: Chrome doesn't
-  // open its own pages from a link, and Surf opens those.
-  if (/^https?:/i.test(page.url)) link.href = page.url;
-  link.addEventListener("click", (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+  // A link lets the browser's own open-in-new-tab work. It needs the whole address, of a web page:
+  // Chrome doesn't open its own pages from a link. Surf opens the others, from a button.
+  const isLink = /^https?:/i.test(page.url) && !page.urlCut;
+  const heading = { className: "title", title: page.url };
+  const link = keyed<HTMLElement>(
+    isLink
+      ? el("a", { ...heading, href: page.url }, title || page.url)
+      : el("button", { ...heading, type: "button" }, title || page.url),
+    `open ${page.id}`,
+  );
+  link.addEventListener("click", (event: MouseEvent) => {
+    if (isLink && (event.metaKey || event.ctrlKey || event.shiftKey)) return;
     event.preventDefault();
-    reopen([page.id], true).catch(showError);
+    reopen([page.id], !(event.metaKey || event.ctrlKey)).catch(showError);
+  });
+  link.addEventListener("auxclick", (event: MouseEvent) => {
+    if (!isLink && event.button === 1) reopen([page.id], false).catch(showError);
   });
   // Most pages' text opens with their title, which is right above it. A group without a name shows its time.
   const summary = excerpt?.startsWith(title) ? excerpt.slice(title.length).trim() : excerpt;
@@ -191,6 +225,7 @@ function pageItem(page: SavedPage): HTMLLIElement {
           page.saved === "text" ? ["Forget its text", "Forget page"] : ["Forget page"],
         ),
       "quiet",
+      `forget ${page.id}`,
     ),
   );
 }
@@ -206,11 +241,12 @@ function groupSection(pages: SavedPage[]): HTMLElement {
   }
   head.append(
     el("h2", {}, label),
-    action(size === 1 ? "Reopen" : `Reopen all ${size}`, () => reopen([id], false)),
+    action(size === 1 ? "Reopen" : `Reopen all ${size}`, () => reopen([id], false), "", `reopen ${id}`),
     action(
       "Forget group",
       () => forget({ ids: [id] }, `Forget all ${plural(size, "page")} in “${label}”? This can't be undone.`),
       "quiet",
+      `forget ${id}`,
     ),
   );
   return el("section", {}, head, el("ul", { className: "pages" }, ...pages.map(pageItem)));
@@ -218,11 +254,14 @@ function groupSection(pages: SavedPage[]): HTMLElement {
 
 /** One line of the filter column: pressed when it is on, and pressing it again turns it off. */
 function filter(label: string, on: boolean, toggle: () => void, count?: number): HTMLButtonElement {
-  const button = el(
-    "button",
-    { type: "button", className: "filter" },
-    label,
-    ...(count === undefined ? [] : [el("span", {}, String(count))]),
+  const button = keyed(
+    el(
+      "button",
+      { type: "button", className: "filter" },
+      label,
+      ...(count === undefined ? [] : [el("span", {}, String(count))]),
+    ),
+    `filter ${label}`,
   );
   button.setAttribute("aria-pressed", String(on));
   button.addEventListener("click", () => {
@@ -291,7 +330,7 @@ function render(reply: SearchReply): void {
         ]
       : []),
     ...(shown.length < reply.total
-      ? [action(`Show more (${reply.total - shown.length} left)`, () => search(shown.length), "more")]
+      ? [action(`Show more (${reply.total - shown.length} left)`, () => search(shown.length), "more", "more")]
       : []),
   );
 }
@@ -307,12 +346,19 @@ async function search(offset = 0): Promise<void> {
   });
   // An older search can answer after a newer one.
   if (number !== latestSearch) return;
+  // Pages were saved or forgotten elsewhere since the list began, so its next part isn't at this offset.
+  if (offset > 0 && reply.total !== total) return search();
   // Coming back to the page searches again; the same answer keeps the list, its scroll and its focus.
   const answer = JSON.stringify([searchBox.value, site, days, offset, reply]);
   if (answer === drawn) return;
   drawn = answer;
-  shown = offset === 0 ? reply.pages : [...shown, ...reply.pages];
-  render(reply);
+  const listed = new Set(offset === 0 ? [] : shown.map((page) => page.id));
+  const added = reply.pages.filter((page) => !listed.has(page.id));
+  shown = offset === 0 ? added : [...shown, ...added];
+  total = reply.total;
+  // After "Show more", the keyboard goes on from the first page it added.
+  const next = offset > 0 && added.length > 0 ? `open ${added[0].id}` : undefined;
+  keepFocus(() => render(reply), next);
 }
 
 function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
@@ -348,12 +394,33 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   );
 }
 
-async function showNotice(): Promise<void> {
+/** Shows this window's notice, and returns its key. */
+async function showNotice(): Promise<string> {
   // Asked each time: the page's tab can be dragged to another window.
   const { id } = await chrome.windows.getCurrent();
   const key = saveNoticeKey(id as number);
   const { [key]: notice } = await chrome.storage.session.get(key);
-  byId("notice").replaceChildren(...(notice ? [noticeBox(notice as ArchiveSaveNotice, key)] : []));
+  keepFocus(() =>
+    byId("notice").replaceChildren(...(notice ? [noticeBox(notice as ArchiveSaveNotice, key)] : [])),
+  );
+  return key;
+}
+
+/** Searches again for what changed elsewhere, unless the user has gone further into the list. */
+async function refresh(): Promise<void> {
+  if (shown.length <= PAGE_SIZE) await search();
+}
+
+async function onSessionChange(changes: Record<string, chrome.storage.StorageChange>): Promise<void> {
+  const notices = Object.keys(changes).filter((key) => key.startsWith(SAVE_NOTICE_PREFIX));
+  if (notices.length === 0) return;
+  const own = await showNotice();
+  const ended = notices.filter((key) => {
+    const notice = changes[key].newValue as ArchiveSaveNotice | undefined;
+    return notice && notice.state !== "saving";
+  });
+  if (ended.includes(own)) await search();
+  else if (ended.length > 0) await refresh();
 }
 
 let typing: ReturnType<typeof setTimeout> | undefined;
@@ -361,15 +428,13 @@ searchBox.addEventListener("input", () => {
   clearTimeout(typing);
   typing = setTimeout(() => search().catch(showError), 150);
 });
-// The archive also changes from the command line and other windows' pages. A list the user has
-// scrolled further into stays as it is.
+// The archive also changes from the command line and other windows' pages.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && shown.length <= PAGE_SIZE) search().catch(showError);
+  if (document.visibilityState === "visible") refresh().catch(showError);
 });
-chrome.storage.session.onChanged.addListener(() => {
-  showNotice()
-    .then(() => search())
-    .catch(showError);
+// Session storage holds more than the notices, such as the refs of pages an agent reads.
+chrome.storage.session.onChanged.addListener((changes) => {
+  onSessionChange(changes).catch(showError);
 });
 
 showNotice()

@@ -289,6 +289,21 @@ describe("the toolbar icon", () => {
     expect(nativeState.sendToNativeHost).not.toHaveBeenCalled();
   });
 
+  it("brings the normal window that shows an incognito click's answer to the front", async () => {
+    const { chrome } = await browserWith([{ id: 1, url: "https://a.test/", windowId: 1 }]);
+    chrome.windows.get.mockResolvedValue({ id: 1, incognito: true });
+    chrome.windows.getAll.mockResolvedValue([
+      { id: 1, incognito: true },
+      { id: 9, incognito: false },
+    ]);
+    const { openArchivePage } = await import("../../../src/service-worker/archive");
+    await openArchivePage(1);
+    expect(chrome.windows.update).toHaveBeenCalledWith(9, { focused: true });
+    chrome.windows.get.mockResolvedValue({ id: 1, incognito: false });
+    await openArchivePage(1);
+    expect(chrome.windows.update).toHaveBeenCalledTimes(1);
+  });
+
   it("saves a second window clicked during the first one's save, and tells each its own result", async () => {
     const finish: Record<string, (reply: object) => void> = {};
     nativeState.sendToNativeHost.mockImplementation(

@@ -10,6 +10,7 @@ const { ArchiveStore } = require("./archive-store.cjs");
 const MAX_TEXT_BYTES = 500_000;
 const MAX_TITLE_LENGTH = 500;
 const MAX_URL_LENGTH = 32_768;
+const MAX_GROUP_NAME_LENGTH = 200;
 const SHOWN_TEXT_BYTES = 50_000;
 // The reply holds the text as JSON inside JSON, up to 4 bytes for one, and may be 1 MiB.
 const MAX_SHOWN_BYTES = 200_000;
@@ -123,7 +124,7 @@ function pageResult(row, content = {}) {
 /** The same for the archive page: the user's own view, with the address as it was saved. */
 function userPageResult(row, content) {
   const group = { size: row.group_size, ...(row.group_color ? { color: row.group_color } : {}) };
-  return { ...pageFields(row, row.url.slice(0, PAGE_URL_LENGTH), group, content), site: row.site };
+  return { ...pageFields(row, row.url.slice(0, PAGE_URL_LENGTH), group, content), site: row.site, ...(row.url.length > PAGE_URL_LENGTH ? { urlCut: true } : {}) };
 }
 
 function pageFields(row, url, group, content) {
@@ -161,7 +162,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
   }
 
   function groupFor(name) {
-    if (!name.trim()) throw new Error("--group needs a name, or a group's id such as g4");
+    if (!name.trim() || name.length > MAX_GROUP_NAME_LENGTH) throw new Error(`--group needs a name of up to ${MAX_GROUP_NAME_LENGTH} characters, or a group's id such as g4`);
     if (/^g\d+$/.test(name)) {
       const group = store().group(parseId(name).id);
       if (!group) throw new Error(`No group ${name} in the archive`);
@@ -224,7 +225,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     const thisSave = { savedAt: now(), browserId: browserId() };
     const loose = { name: null };
     const tabGroups = new Map(listed.groups.map((group) => [group.id, group]));
-    const groups = new Map(listed.groups.map((group) => [group.id, { name: group.title || null, color: group.color }]));
+    const groups = new Map(listed.groups.map((group) => [group.id, { name: group.title?.slice(0, MAX_GROUP_NAME_LENGTH) || null, color: group.color }]));
     const pages = [];
     const queue = [...listed.tabs];
     await Promise.all(Array.from({ length: READS_AT_ONCE }, async () => {

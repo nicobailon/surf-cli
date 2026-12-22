@@ -2052,6 +2052,103 @@ setInterval(() => {}, 60_000);
   await archivePage.click('#confirm button[value="Forget page"]');
   await waitFor(async () => (await archiveText("#results")).includes("No saved pages match."), "the archive page to forget");
   if ((await runSurf("archive", "search", "quillmarker")) !== "No saved pages match\n") throw new Error("a page forgotten on the archive page is still found");
+
+  // A long list, put in the archive's file as another program would: what pages wrote stays text,
+  // a cut address is no link, and the list, its counts and the keyboard's place survive changes.
+  const { ArchiveStore } = require("../../native/archive-store.cjs");
+  const seeded = new ArchiveStore(join(home, ".surf/state"));
+  const seedGroup = { name: "Seeded" };
+  const seedSave = { savedAt: Date.now(), browserId: null };
+  const seed = (position, fields = {}) => seeded.addPage(
+    { position, url: `https://seed.test/${position}`, site: "seed.test", title: `Seed ${position}`, text: "seedword", textCut: false, linkReason: null, ...fields },
+    seedGroup, seedSave,
+  );
+  const cutUrl = `${baseUrl}/feed?long=${"x".repeat(3000)}end`;
+  seed(0, { title: '<img src="x" onerror="document.title=1"> hostile', url: "javascript:document.title=1", site: null });
+  seed(1, { title: "Cut address", url: cutUrl });
+  for (let position = 2; position < 120; position++) seed(position, position % 4 === 0 ? { site: "docs.seed.test" } : {});
+  const searchArchiveFor = (words) => archivePage.evaluate((text) => {
+    const box = document.querySelector("#search");
+    box.value = text;
+    box.dispatchEvent(new Event("input"));
+  }, words);
+  const focusKey = (key) => archivePage.evaluate((name) => document.querySelector(`[data-key="${name}"]`).focus(), key);
+  const focusedKey = () => archivePage.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.tagName);
+  const rowKeys = () => archivePage.evaluate(() => [...document.querySelectorAll(".title")].map((title) => title.dataset.key));
+  await searchArchiveFor("seedword");
+  await waitFor(async () => (await archiveText("#total")) === "120 pages", "the archive page to list what another program saved");
+  await searchArchiveFor("hostile");
+  await waitFor(async () => (await archiveText("#total")) === "1 page", "the search for a hostile title");
+  const hostile = await archivePage.evaluate(() => ({
+    title: document.querySelector(".title").textContent, links: document.querySelectorAll("#results a").length,
+    images: document.querySelectorAll("#results img").length, pageTitle: document.title,
+  }));
+  if (!hostile.title.startsWith("<img") || hostile.links + hostile.images > 0 || hostile.pageTitle !== "Tab archive") {
+    throw new Error(`a saved page's title or address was not kept as text: ${JSON.stringify(hostile)}`);
+  }
+  await searchArchiveFor("cut address");
+  await waitFor(async () => (await archiveText("#results")).includes("Cut address"), "the search for a cut address");
+  await archivePage.click(".title", { button: "middle" });
+  await waitFor(async () => (await iconWindowTabs()).some((tab) => !tab.active && tab.url === cutUrl), "a middle click to reopen the whole address in the background");
+  // An error goes once the archive answers again.
+  await archivePage.evaluate(() => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async () => {
+      chrome.runtime.sendMessage = send;
+      return { error: "e2e failure" };
+    };
+  });
+  await searchArchiveFor("");
+  await waitFor(async () => (await archiveText("#error")) === "e2e failure", "the archive page's error");
+  await searchArchiveFor("seedword");
+  await waitFor(async () => (await archiveText("#total")) === "120 pages" && (await archiveText("#error")) === "", "the error to go");
+  // The filter's count is what it gives, and it keeps the focus.
+  const seedCount = await archivePage.evaluate(() => document.querySelector('[data-key="filter seed.test"] span').textContent);
+  await focusKey("filter seed.test");
+  await archivePage.keyboard.press("Space");
+  await waitFor(async () => (await archiveText("#total")) === `${seedCount} pages`, "the site filter to give the pages it counted");
+  const focusAfterFilter = await focusedKey();
+  await archivePage.keyboard.press("Space");
+  await waitFor(async () => (await archiveText("#total")) === "120 pages", "the site filter to go");
+  await focusKey("more");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(async () => (await rowKeys()).length === 100, "the list's next part");
+  const focusAfterMore = await focusedKey();
+  const expectedFocus = (await rowKeys())[50];
+  // Another writer to session storage leaves a list this long alone; a save elsewhere starts it again.
+  await archivePage.evaluate(async () => {
+    await chrome.storage.session.set({ e2eOther: 1 });
+    await chrome.storage.session.remove("e2eOther");
+    await new Promise((done) => setTimeout(done, 500));
+  });
+  const rowsAfterOther = (await rowKeys()).length;
+  const newest = `open a${seed(500)}`;
+  await focusKey("more");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(async () => (await archiveText("#total")) === "121 pages", "the list to start again after a save elsewhere");
+  const rowsAfterSave = await rowKeys();
+  await searchArchiveFor("seed 500");
+  await waitFor(async () => (await rowKeys()).join() === newest, "the search for the page saved elsewhere");
+  // Escape leaves the page and the focus as they were; forgetting the text keeps the page.
+  const forgetKey = newest.replace("open", "forget");
+  await focusKey(forgetKey);
+  await archivePage.keyboard.press("Enter");
+  await archivePage.waitForSelector("#confirm[open]");
+  await archivePage.keyboard.press("Escape");
+  await waitFor(() => archivePage.evaluate(() => !document.querySelector("#confirm").open), "Escape to close the question");
+  const focusAfterEscape = await focusedKey();
+  await archivePage.keyboard.press("Enter");
+  await archivePage.click('#confirm button[value="Forget its text"]');
+  await waitFor(async () => (await archiveText("#results")).includes("link only: text forgotten"), "the archive page to forget a page's text");
+  const focusAfterForget = await focusedKey();
+  const listProof = { focusAfterFilter, focusAfterMore, expectedFocus, rowsAfterOther, distinct: new Set(rowsAfterSave).size, rows: rowsAfterSave.length, focusAfterEscape, focusAfterForget };
+  if (
+    focusAfterFilter !== "filter seed.test" || focusAfterMore !== expectedFocus || rowsAfterOther !== 100 ||
+    listProof.rows !== 50 || listProof.distinct !== 50 || focusAfterEscape !== forgetKey || focusAfterForget !== forgetKey
+  ) {
+    throw new Error(`the archive page lost its list or the keyboard's place: ${JSON.stringify(listProof)}`);
+  }
+  seeded.close();
   await runSurf("window.close", iconWindow);
   await runSurf("window.close", archiveWindow);
   await runSurf("config", "unexclude", "bank.localhost");

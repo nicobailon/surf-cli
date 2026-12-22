@@ -564,8 +564,8 @@ describe("what the user's icon and archive page get", () => {
       ],
       // Every site of the matches, so another can be picked.
       sites: [
+        { site: "example.com", count: 2 },
         { site: "docs.example.com", count: 1 },
-        { site: "example.com", count: 1 },
       ],
     });
   });
@@ -573,11 +573,18 @@ describe("what the user's icon and archive page get", () => {
   it("keeps a page of results under the 1 MB a message to the extension may be", async () => {
     const long = (id: number) => `https://example.com/${id}?q=${"漢".repeat(30_000)}`;
     const tabs = Array.from({ length: 100 }, (_, index) =>
-      tab(index + 1, long(index), { title: "漢".repeat(2000) }),
+      tab(index + 1, long(index), { title: "漢".repeat(2000), groupId: 5 }),
     );
-    await asUser("save", {}, replies(tabs, "漢字 ".repeat(2000)));
+    const call = replies(tabs, "漢字 ".repeat(2000));
+    const groups = [{ id: 5, title: "漢".repeat(25_000), color: "red" }];
+    await asUser("save", {}, async (type: string, fields: { readTabId?: number }) =>
+      type === "ARCHIVE_LIST_TABS" ? { tabs, groups } : call(type, fields),
+    );
     const reply = await asUser("search", { limit: 100 });
     expect(reply.pages).toHaveLength(100);
+    // The page may not use a cut address as a link.
+    expect(reply.pages[0]).toMatchObject({ urlCut: true, group: { name: "漢".repeat(200) } });
+    await expect(asUser("save", { group: "x".repeat(201) }, call)).rejects.toThrow("up to 200");
     expect(new TextEncoder().encode(JSON.stringify(reply)).length).toBeLessThan(1_000_000);
   });
 
