@@ -6,7 +6,12 @@ declare const require: (moduleName: string) => any;
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { ArchiveStore, nodeSupportsArchive } = require("../../native/archive-store.cjs");
+const {
+  ArchiveStore,
+  CLOSED,
+  CLOSING,
+  nodeSupportsArchive,
+} = require("../../native/archive-store.cjs");
 
 describe("archive store", () => {
   let root: string;
@@ -136,8 +141,96 @@ describe("archive store", () => {
     expect(found({})).toEqual([other]);
     expect(store.groupNamed("Bank")).toBeUndefined();
     expect(inFile("Bank")).toBe(false);
-    // One save was left: the other page's.
-    expect(store.db.prepare("SELECT count(*) AS total FROM saves").get().total).toBe(1);
+  });
+
+  it("remembers the last save of each browser that closed tabs, after its pages are gone", () => {
+    const here = {};
+    const id = add({}, {}, here);
+    store.setClosed([id, add({}, {}, { browserId: "other" })], CLOSING);
+    add({});
+    store.setClosed([id], CLOSED);
+    store.forget({ ids: [id] });
+    expect(store.lastClosingSave("browser")).toMatchObject({ id: (here as { id: number }).id });
+    expect(store.lastClosingSave("nowhere")).toBeUndefined();
+  });
+
+  it("tags pages, filters by tag, counts tags, and drops them with the page", () => {
+    const [a, b] = [add({ text: "shared one" }), add({ text: "shared two" })];
+    store.tag([a, b], { add: ["pricing", "to read"], remove: [] });
+    store.tag([a, b], { add: ["pricing"], remove: [] });
+    store.tag([b], { add: [], remove: ["to read", "never there"] });
+    expect(JSON.parse(store.page(a).tags)).toEqual(["pricing", "to read"]);
+    expect(found({ tag: "to read" })).toEqual([a]);
+    expect(found({ tag: "pricing", query: "two" })).toEqual([b]);
+    const tags = () => store.tags({ limit: 5 }).map((row: object) => Object.values(row));
+    expect(tags()).toEqual([
+      ["pricing", 2],
+      ["to read", 1],
+    ]);
+    store.forget({ ids: [a] });
+    expect(tags()).toEqual([["pricing", 1]]);
+    expect(inFile("to read")).toBe(false);
+  });
+
+  it("finds a page by its note, and forgets the note with the page or when it is cleared", () => {
+    const id = add({ text: "ordinary" });
+    store.setNote(id, "zephyrquartz plan");
+    expect(found({ query: "zephyr" })).toEqual([id]);
+    store.setNote(id, null);
+    expect([found({ query: "zephyr" }), indexed("zephyrquartz"), inFile("zephyrquartz")]).toEqual([
+      [],
+      0,
+      false,
+    ]);
+    store.setNote(id, "zephyrquartz plan");
+    store.forget({ ids: [id] });
+    expect([indexed("zephyrquartz"), inFile("zephyrquartz")]).toEqual([0, false]);
+  });
+
+  it("moves pages to a new or existing group, and drops the group they leave empty", () => {
+    const [a, b] = [add({}, { name: "Old" }), add({}, { name: "Kept" })];
+    const target = { name: "New", createdAt: 5 };
+    store.move([a, b], target);
+    expect(store.groupPages((target as { id?: number }).id)).toHaveLength(2);
+    expect(store.groupNames()).toEqual(["New"]);
+  });
+
+  it("upgrades a version 1 archive with its pages, groups and searches intact", () => {
+    // Rebuilt from version 1's own statements, then opened by this version.
+    const file = store.file;
+    store.close();
+    fs.rmSync(file);
+    const { DatabaseSync } = require("node:sqlite");
+    const old = new DatabaseSync(file);
+    old.exec(fs.readFileSync("test/fixtures/archive-v1.sql", "utf8"));
+    // A later save that left its tab open: undo is still for the first.
+    old.exec(`INSERT INTO saves (id, saved_at, browser_id) VALUES (2, 2000, 'browser');
+      INSERT INTO pages (id, save_id, group_id, url, site, title, position)
+      VALUES (3, 2, 1, 'https://example.net/', 'example.net', 'Left open', 0)`);
+    old.close();
+    store = new ArchiveStore(root);
+    expect(store.lastClosingSave("browser")).toMatchObject({ id: 1 });
+    expect(store.db.prepare("PRAGMA user_version").get().user_version).toBe(2);
+    expect(found({ query: "per-seat pric" })).toEqual([1]);
+    expect(found({ query: "tide" })).toEqual([2]);
+    expect(store.page(1)).toMatchObject({
+      group_name: "Research",
+      url: "https://example.com/pricing",
+      saved_at: 1000,
+      closed: 1,
+      tab_group_name: "Pricing",
+      note: null,
+      tab_id: null,
+      tags: "[]",
+    });
+    store.tag([1], { add: ["old"], remove: [] });
+    store.setNote(2, "from version one");
+    expect(found({ query: "version" })).toEqual([2]);
+    store.forget({ ids: [1] });
+    expect([found({}), inFile("per-seat")]).toEqual([[3, 2], false]);
+    // Opening it again upgrades nothing more.
+    new ArchiveStore(root).close();
+    expect(found({})).toEqual([3, 2]);
   });
 
   it("lists a group save by save, each in tab order", () => {

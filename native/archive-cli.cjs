@@ -9,10 +9,14 @@ const text = { type: "string" };
 const flag = { type: "boolean" };
 const COMMANDS = {
   save: { usage: "[--tabs <id,id>] [--group <name>] [--no-text] [--close] [--dry-run]", options: { tabs: text, group: text, "no-text": flag, close: flag, "dry-run": flag, "window-id": text } },
-  search: { usage: "[<words>] [--site <host>] [--group <id|name>] [--since <7d|date>] [--before <7d|date>] [--limit <n>] [--offset <n>]", options: { site: text, group: text, since: text, before: text, limit: text, offset: text } },
+  search: { usage: "[<words>] [--site <host>] [--tag <tag>] [--group <id|name>] [--since <7d|date>] [--before <7d|date>] [--limit <n>] [--offset <n>]", options: { site: text, tag: text, group: text, since: text, before: text, limit: text, offset: text } },
   show: { usage: "<a12|g4> [--max-bytes <n>] [--offset <n>]", options: { "max-bytes": text, offset: text } },
   restore: { usage: "<a12|g4>…", options: { "window-id": text } },
   forget: { usage: "<a12|g4>… | --site <host>  [--text-only]", options: { site: text, "text-only": flag } },
+  tag: { usage: "<a12|g4>… [--add <tag,tag>] [--remove <tag,tag>]", options: { add: text, remove: text } },
+  note: { usage: "<a12> <text> | <a12> --clear", options: { clear: flag } },
+  move: { usage: "<a12|g4>… --group <name|g4>", options: { group: text } },
+  undo: { usage: "", options: {} },
   private: { usage: "[list] | add <host>… | remove <host>…", options: {} },
 };
 
@@ -57,16 +61,29 @@ function parseArchiveArgs(argv) {
       noText: values["no-text"], close: values.close, dryRun: values["dry-run"],
     }),
     search: () => ({
-      query: positionals.join(" ") || undefined, site: values.site, group: values.group,
+      query: positionals.join(" ") || undefined, site: values.site, tag: values.tag, group: values.group,
       since: timeOption(values.since, "--since"), before: timeOption(values.before, "--before"),
       limit: values.limit, offset: values.offset,
     }),
     show: () => ({ id: positionals[0], maxBytes: values["max-bytes"], offset: values.offset }),
     restore: () => ({ ids: positionals, windowId }),
     forget: () => ({ ids: positionals, site: values.site, textOnly: values["text-only"] }),
+    tag: () => ({ ids: positionals, add: values.add?.split(","), remove: values.remove?.split(",") }),
+    note: () => ({ id: positionals[0], text: positionals.slice(1).join(" ") }),
+    move: () => ({ ids: positionals, group: values.group }),
+    undo: () => ({}),
     private: () => ({ action: positionals[0], sites: positionals.slice(1) }),
   }[name]();
-  const wrong = (name === "save" && positionals.length > 0) || (name === "show" && positionals.length !== 1) || (name === "restore" && positionals.length === 0);
+  const wrong = {
+    save: positionals.length > 0,
+    show: positionals.length !== 1,
+    restore: positionals.length === 0,
+    tag: positionals.length === 0,
+    // A note without text or --clear would delete the one there.
+    note: positionals.length === 0 || (positionals.length === 1) !== (values.clear === true),
+    move: positionals.length === 0 || values.group === undefined,
+    undo: positionals.length > 0,
+  }[name];
   if (wrong) throw new Error(usage);
   return { name, args, json: values.json === true, noWait: values["no-wait"] === true };
 }
@@ -89,6 +106,8 @@ function pageLines(page) {
     `  ${page.url}`,
     `  page title: ${JSON.stringify(title)}`,
     ...(excerpt ? [`  page excerpt: ${JSON.stringify(excerpt)}`] : []),
+    ...(page.tags.length > 0 ? [`  tags: ${page.tags.join(", ")}`] : []),
+    ...(page.note ? [`  note: ${JSON.stringify(page.note)}`] : []),
   ];
 }
 
@@ -107,7 +126,7 @@ function formatSave(result) {
   const lines = [`Saved ${count(pages.length, "tab")}${groups.length > 0 ? ` to ${groups.map(groupLabel).join(", ")}` : ""}`];
   for (const page of pages) lines.push(`  ${page.id}  tab ${page.tabId}  ${page.saved === "text" ? "text" : `link only (${page.linkReason})`}  ${page.url}`);
   if (closeError) lines.push(`The browser didn't confirm closing them (${closeError}); surf tab.list shows which are open.`);
-  if (closed.length > 0) lines.push(`Closed ${count(closed.length, "tab")}. Reopen: surf archive restore ${result.reopen.join(" ")}`);
+  if (closed.length > 0) lines.push(`Closed ${count(closed.length, "tab")}. Reopen: surf archive undo, or once another save closes tabs surf archive restore ${result.reopen.join(" ")}`);
   if (open.length > 0) lines.push("Saved but left open:", ...open.map(({ tabId, openReason }) => `  tab ${tabId}: ${openReason}`));
   if (skipped.length > 0) lines.push("Left open, not saved:", ...skipped);
   return lines.join("\n");
@@ -143,7 +162,21 @@ const FORMATS = {
       ...failed.map(({ id, reason }) => `  ${id} failed: ${reason}`),
     ].join("\n");
   },
-  forget: ({ forgotten, what }) => (what === "text" ? `Forgot the text of ${count(forgotten, "page")}; the link and title stay` : `Forgot ${count(forgotten, "page")}`),
+  forget: ({ forgotten, what, missing = [] }) => [
+    what === "text" ? `Forgot the text of ${count(forgotten, "page")}; the link and title stay` : `Forgot ${count(forgotten, "page")}`,
+    ...(missing.length > 0 ? [`Not in the archive: ${missing.join(" ")}`] : []),
+  ].join("\n"),
+  tag: ({ pages }) => pages.map(({ id, tags }) => `${id}  ${tags.length > 0 ? tags.join(", ") : "no tags"}`).join("\n"),
+  note: ({ id, note }) => (note ? `${id} has the note ${JSON.stringify(note)}` : `${id} has no note`),
+  move: ({ moved, group }) => `Moved ${count(moved, "page")} to ${groupLabel(group)}`,
+  undo({ savedAt, reopened, stillOpen, failed }) {
+    const back = [...reopened, ...stillOpen];
+    return [
+      `Reopened ${count(reopened.length, "tab")} saved ${savedTime(savedAt)}${stillOpen.length > 0 ? `; ${stillOpen.length} ${stillOpen.length === 1 ? "was" : "were"} still open` : ""}`,
+      ...failed.map(({ id, reason }) => (id ? `  ${id} didn't open: ${reason}` : `  ${reason}`)),
+      ...(back.length > 0 ? [`The archive keeps ${back.length === 1 ? "its page" : "their pages"}. To delete: surf archive forget ${back.join(" ")}`] : []),
+    ].join("\n");
+  },
   private({ sites, added, already, removed }) {
     if (added) return [...added.map((site) => `${site} and its subdomains are now saved as links only, from the next save on`), ...already.map((site) => `${site} is already on the list`)].join("\n");
     if (removed) {
@@ -164,7 +197,7 @@ async function handleArchiveCli(argv, { endpoint, admission } = {}) {
     admission: noWait ? { wait: false } : admission,
     timeoutMs: resolveRequestDeadlineMs(tool, args) + 5000,
   });
-  const failed = name === "restore" && result.opened.length === 0;
+  const failed = (name === "restore" && result.opened.length === 0) || (name === "undo" && result.reopened.length + result.stillOpen.length === 0);
   return { stdout: json ? JSON.stringify(result, null, 2) : FORMATS[name](result), exitCode: failed ? 1 : 0 };
 }
 

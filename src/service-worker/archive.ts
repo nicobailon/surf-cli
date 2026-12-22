@@ -212,39 +212,75 @@ export async function openArchivePage(windowId: number): Promise<chrome.tabs.Tab
   return tab;
 }
 
-/** Opens a saved page, in a background tab unless asked, never in an incognito window. */
+/** Opens a saved page, in a background tab or window unless asked, never in an incognito window. */
 export async function openArchiveTab({
   url,
   windowId,
+  newWindow = false,
+  index,
   active = false,
 }: {
   url: string;
   windowId?: number;
+  newWindow?: boolean;
+  index?: number;
   active?: boolean;
 }): Promise<{ openedTabId?: number; openedWindowId: number }> {
-  const target = windowId ?? (await normalWindowId());
+  const target = newWindow ? undefined : (windowId ?? (await normalWindowId()));
   if (target === undefined) {
     const window = await chrome.windows.create({ url, focused: false });
     return { openedTabId: window?.tabs?.[0]?.id, openedWindowId: window?.id as number };
   }
-  const tab = await chrome.tabs.create({ windowId: target, url, active });
+  const tab = await chrome.tabs.create({ windowId: target, url, active, index });
   return { openedTabId: tab.id, openedWindowId: tab.windowId };
 }
 
+/**
+ * Puts tabs just opened (groupTabIds) in a tab group, with those of the group's tabs that were open
+ * already (openTabIds) and have no group now, unless the user pinned them. The group is the one they came from (joinGroupId), or
+ * the one its open tabs are in, if that has the same name and window; else a new one.
+ */
 export async function groupArchiveTabs({
   groupTabIds,
+  openTabIds = [],
   title,
   color,
+  joinGroupId,
 }: {
+  joinGroupId?: number;
   groupTabIds: number[];
+  openTabIds?: number[];
   title: string;
   color: `${chrome.tabGroups.Color}`;
 }): Promise<{ success: true }> {
-  const { windowId } = await chrome.tabs.get(groupTabIds[0]);
-  const groupId = await chrome.tabs.group({
-    tabIds: groupTabIds as [number, ...number[]],
-    createProperties: { windowId },
-  });
+  const tabsOf = async (ids: number[]) =>
+    (await Promise.all(ids.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((tab) => tab !== null);
+  const opened = await tabsOf(groupTabIds);
+  const open = await tabsOf(openTabIds);
+  const loose = open.filter(
+    (tab) => tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE && !tab.pinned,
+  );
+  let windowId = opened[0]?.windowId;
+  let old: chrome.tabGroups.TabGroup | undefined;
+  for (const id of new Set([joinGroupId, ...open.map((tab) => tab.groupId)])) {
+    if (id === undefined || id === chrome.tabGroups.TAB_GROUP_ID_NONE) continue;
+    const group = await chrome.tabGroups.get(id).catch(() => null);
+    if (group && (group.title ?? "") === title && (windowId === undefined || group.windowId === windowId)) {
+      old = group;
+      break;
+    }
+  }
+  // Grouping never moves a tab to another window: the user may have put it there.
+  windowId ??= old?.windowId ?? loose[0]?.windowId;
+  const tabIds = [...opened, ...loose.filter((tab) => tab.windowId === windowId)].map(
+    (tab) => tab.id as number,
+  ) as [number, ...number[]];
+  if (tabIds.length === 0) return { success: true };
+  if (old) {
+    await chrome.tabs.group({ tabIds, groupId: old.id });
+    return { success: true };
+  }
+  const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
   await chrome.tabGroups.update(groupId, { title, color });
   return { success: true };
 }

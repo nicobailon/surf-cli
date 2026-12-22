@@ -12,7 +12,7 @@ const HOST_TOOLS = new Set([
   "tab.unname", "tabs_unregister", "tab.named", "tabs_list_named",
   // The archive holds pages of every site, so none of its commands is ever "default-tab": that is
   // what refuses them to a client limited to some sites (host.cjs refuseScopedTool).
-  "archive.search", "archive.show", "archive.forget", "archive.private",
+  "archive.search", "archive.show", "archive.forget", "archive.private", "archive.tag", "archive.note", "archive.move",
 ]);
 
 const BROWSER_READ_TOOLS = new Set([
@@ -29,7 +29,7 @@ const BROWSER_WRITE_TOOLS = new Set([
   "tab.move", "tab.switch", "switch_tab",
   "tab.group", "tab.ungroup",
   "window.new", "window.close", "window.focus", "window.resize",
-  "archive.restore",
+  "archive.restore", "archive.undo",
   "smoke",
 ]);
 

@@ -452,7 +452,7 @@ Click Surf's toolbar icon to save this window's tabs with the text of their page
   <img src="docs/images/archive-page-light.png" alt="The archive page after a save: a notice of what was saved and what stayed open, a search box, site and date filters, and the saved pages by group" width="700">
 </picture>
 
-The click saves every tab in the window, or only the selected ones when several are selected, and brings the archive page to the front. There you can search, filter by site and by when a page was saved, reopen a page or a whole group, and forget pages, their text or a whole site. The page stays open when you clear a window; to see it without saving anything, right-click the icon, choose Options, then "Open the archive".
+The click saves every tab in the window, or only the selected ones when several are selected, and brings the archive page to the front. There you can undo the save, search, filter by tag, by site and by when a page was saved, reopen a page or a whole group, and forget pages, their text or a whole site. Tick pages to tag them or move them to another group, and write a note on any page. The page stays open when you clear a window; to see it without saving anything, right-click the icon, choose Options, then "Open the archive".
 
 Agents use the same archive from the command line, by the same rules, but their saves leave tabs open unless they add `--close`:
 
@@ -466,11 +466,15 @@ surf archive search postgres index                  # both words, whole or as th
 surf archive search '"per-seat pricing"' --site example.com --since 30d
 surf archive show a12                               # one page's text; g4 lists a group
 surf archive restore a12 g4                         # open again, in background tabs
+surf archive undo                                   # reopen what the last save --close or icon click closed
+surf archive tag a12 g4 --add "pricing,to read"     # then: surf archive search --tag pricing
+surf archive note a12 "Compare with our plan"       # search finds its words
+surf archive move a12 --group "Pricing research"    # to another group, made if there is none
 surf archive forget a12                             # delete a page; --text-only keeps the link and title
 surf archive forget --site example.com              # delete a site's pages
 ```
 
-A browser tab group is saved as a group of its own, and `restore` brings it back with its name and color. Other tabs saved together share one group; `--group` puts them in a group you name instead. Reopening a page doesn't remove it from the archive. It brings back the page, not typed text, scroll position or the Back history.
+A browser tab group is saved as a group of its own, and `restore` brings it back with its name and color. Other tabs saved together share one group; `--group` puts them in a group you name instead. Reopening a page doesn't remove it from the archive. Undo doesn't either: it reopens the tabs your last save closed, in their window (a new one if it is gone), order and tab group, and offers to forget their pages as a second step. Both bring back the page, not typed text, scroll position or the Back history.
 
 A tab closes only after its page is on disk. A window that would lose its last tab gets the archive page. If a page can't be saved, or the tab has moved to another page since, it stays open.
 
@@ -1621,7 +1625,7 @@ echo '{"type":"tool_request","method":"execute_tool","params":{"tool":"tab.list"
 | `workflow` | `do`, `workflow.list`, `workflow.info`, `workflow.validate` |
 | `window.*` | `new`, `list`, `focus`, `close`, `resize` |
 | `tab.*` | `list`, `new`, `switch`, `close`, `name`, `unname`, `named`, `group`, `ungroup`, `groups`, `reload` |
-| `archive` | `save`, `search`, `show`, `restore`, `forget`, `private` |
+| `archive` | `save`, `search`, `show`, `restore`, `undo`, `tag`, `note`, `move`, `forget`, `private` |
 | `scroll.*` | `top`, `bottom`, `to`, `info` |
 | `page.*` | `read`, `text`, `state`, `readiness` |
 | `locate.*` | `role`, `text`, `label` |
