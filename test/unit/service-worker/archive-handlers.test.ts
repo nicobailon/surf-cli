@@ -203,12 +203,13 @@ describe("the toolbar icon", () => {
     const browser = await browserWith(tabs);
     const { chrome } = browser;
     chrome.tabs.create.mockResolvedValue({ id: 90, windowId: 1 });
-    chrome.windows.get.mockResolvedValue({ id: 1, incognito });
+    chrome.windows.get.mockImplementation(async (id: number) => ({ id, incognito }));
+    chrome.windows.create.mockResolvedValue({ id: 6, tabs: [{ id: 91, windowId: 6 }] });
     const listener = chrome.action.onClicked.addListener.mock.calls[0][0];
     listener({ id: 1, windowId: 1, incognito });
-    const notices = () =>
+    const notices = (windowId = 1) =>
       chrome.storage.session.set.mock.calls
-        .map(([values]: [any]) => values.archiveSave)
+        .map(([values]: [any]) => values[`archiveSave:${windowId}`])
         .filter(Boolean);
     return { ...browser, notices, listener };
   }
@@ -267,13 +268,50 @@ describe("the toolbar icon", () => {
     expect(chrome.tabs.remove).not.toHaveBeenCalled();
   });
 
+  it("ends the reason a save stopped with one full stop", async () => {
+    nativeState.sendToNativeHost.mockRejectedValue(new Error("Native host disconnected"));
+    const { notices } = await click([{ id: 1, url: "https://a.test/" }]);
+    await vi.waitFor(() =>
+      expect(notices()[1].error).toBe(
+        "The save stopped: Native host disconnected. Tabs that weren't saved are still open.",
+      ),
+    );
+  });
+
   it("saves nothing from an incognito window, and shows why in a normal one", async () => {
     const { chrome, notices } = await click([{ id: 1, url: "https://a.test/", incognito: true }], {
       incognito: true,
     });
-    await vi.waitFor(() => expect(notices()[0]?.state).toBe("failed"));
+    // In the normal window opened for it, which is the one that shows it.
+    await vi.waitFor(() => expect(notices(6)[0]?.state).toBe("failed"));
+    expect(notices(1)).toEqual([]);
     expect(chrome.windows.create).toHaveBeenCalledWith({ url: archivePage });
     expect(nativeState.sendToNativeHost).not.toHaveBeenCalled();
+  });
+
+  it("saves a second window clicked during the first one's save, and tells each its own result", async () => {
+    const finish: Record<string, (reply: object) => void> = {};
+    nativeState.sendToNativeHost.mockImplementation(
+      ({ args }: any) =>
+        new Promise((resolve) => {
+          finish[args.tabs.join()] = resolve;
+        }),
+    );
+    const { chrome, listener, notices } = await click([
+      { id: 1, url: "https://a.test/", windowId: 1 },
+      { id: 2, url: "https://b.test/", windowId: 2 },
+      { id: 3, url: "https://c.test/", windowId: 2 },
+    ]);
+    chrome.tabs.create.mockImplementation(async ({ windowId }: any) => ({ id: 90, windowId }));
+    await vi.waitFor(() => expect(finish["1"]).toBeDefined());
+    listener({ id: 2, windowId: 2, incognito: false });
+    await vi.waitFor(() => expect(finish["2,3"]).toBeDefined());
+    finish["2,3"]({ result: { saved: 2, closed: 2, open: [] } });
+    await vi.waitFor(() => expect(notices(2).at(-1)).toMatchObject({ state: "done", saved: 2 }));
+    expect(notices(1)).toEqual([{ state: "saving" }]);
+    finish["1"]({ result: { saved: 1, closed: 1, open: [] } });
+    await vi.waitFor(() => expect(notices(1).at(-1)).toMatchObject({ state: "done", saved: 1 }));
+    expect(notices(2)).toHaveLength(2);
   });
 
   it("runs one save when it is clicked twice", async () => {

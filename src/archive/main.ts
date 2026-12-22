@@ -1,7 +1,7 @@
 // The archive page: finds, reopens and forgets saved pages. It reads and changes the archive only by
 // asking the service worker, which asks the native host. Everything a web page wrote (titles,
 // excerpts, addresses) is put in as text, never as HTML.
-import { type ArchiveSaveNotice, SAVE_NOTICE_KEY } from "./save-notice";
+import { type ArchiveSaveNotice, saveNoticeKey } from "./save-notice";
 
 type SavedPage = {
   id: string;
@@ -315,11 +315,11 @@ async function search(offset = 0): Promise<void> {
   render(reply);
 }
 
-function noticeBox(notice: ArchiveSaveNotice): HTMLElement {
+function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   if (notice.state === "saving") {
     return el("div", { className: "notice" }, el("p", {}, "Saving your tabs…"));
   }
-  const dismiss = action("Dismiss", () => chrome.storage.session.remove(SAVE_NOTICE_KEY));
+  const dismiss = action("Dismiss", () => chrome.storage.session.remove(key));
   if (notice.state === "failed") {
     return el("div", { className: "notice failed" }, el("p", {}, notice.error), dismiss);
   }
@@ -349,8 +349,11 @@ function noticeBox(notice: ArchiveSaveNotice): HTMLElement {
 }
 
 async function showNotice(): Promise<void> {
-  const { [SAVE_NOTICE_KEY]: notice } = await chrome.storage.session.get(SAVE_NOTICE_KEY);
-  byId("notice").replaceChildren(...(notice ? [noticeBox(notice as ArchiveSaveNotice)] : []));
+  // Asked each time: the page's tab can be dragged to another window.
+  const { id } = await chrome.windows.getCurrent();
+  const key = saveNoticeKey(id as number);
+  const { [key]: notice } = await chrome.storage.session.get(key);
+  byId("notice").replaceChildren(...(notice ? [noticeBox(notice as ArchiveSaveNotice, key)] : []));
 }
 
 let typing: ReturnType<typeof setTimeout> | undefined;
@@ -363,8 +366,7 @@ searchBox.addEventListener("input", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && shown.length <= PAGE_SIZE) search().catch(showError);
 });
-chrome.storage.session.onChanged.addListener((changes) => {
-  if (!(SAVE_NOTICE_KEY in changes)) return;
+chrome.storage.session.onChanged.addListener(() => {
   showNotice()
     .then(() => search())
     .catch(showError);

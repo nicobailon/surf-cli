@@ -1,6 +1,6 @@
 // What the user does with the archive: the toolbar icon's click, and the archive page's requests.
 // Both ask the native host, which runs them by the same rules as an agent's commands.
-import { type ArchiveSaveNotice, SAVE_NOTICE_KEY } from "../archive/save-notice";
+import { type ArchiveSaveNotice, saveNoticeKey } from "../archive/save-notice";
 import { sendToNativeHost } from "../native/port-manager";
 import { archivePageUrl, listArchiveTabs, openArchivePage } from "./archive";
 
@@ -33,35 +33,37 @@ export async function handleArchivePageRequest(
   return { result: await askHost(command, args) };
 }
 
-const setNotice = (notice: ArchiveSaveNotice) =>
-  chrome.storage.session.set({ [SAVE_NOTICE_KEY]: notice });
-
-let saving = false;
+// Windows save side by side: clearing several in a row is the point. A second click in a window
+// that is still saving only shows its archive page.
+const savingWindows = new Set<number>();
 
 /** The icon's click: saves and closes the window's tabs, or its selected ones, and shows the archive. */
 export async function saveFromIcon({ windowId, incognito }: { windowId: number; incognito: boolean }): Promise<void> {
-  if (saving) {
+  if (savingWindows.has(windowId)) {
     await openArchivePage(windowId);
     return;
   }
-  saving = true;
+  savingWindows.add(windowId);
+  let noticeKey = saveNoticeKey(windowId);
+  const setNotice = (notice: ArchiveSaveNotice) => chrome.storage.session.set({ [noticeKey]: notice });
   try {
     // Listed first: opening the archive page ends the window's selection.
     const { tabs } = await listArchiveTabs({ windowId });
-    const pageId = await openArchivePage(windowId);
-    const tabIds = tabs.filter((tab) => !tab.archivePage && tab.tabId !== pageId).map((tab) => tab.tabId);
+    const page = await openArchivePage(windowId);
+    if (page) noticeKey = saveNoticeKey(page.windowId);
+    const tabIds = tabs.filter((tab) => !tab.archivePage && tab.tabId !== page?.id).map((tab) => tab.tabId);
     if (incognito) {
       await setNotice({ state: "failed", error: "Tabs in an incognito window are never saved, so they are still open." });
     } else if (tabIds.length === 0) {
-      await chrome.storage.session.remove(SAVE_NOTICE_KEY);
+      await chrome.storage.session.remove(noticeKey);
     } else {
       await setNotice({ state: "saving" });
       await setNotice({ state: "done", ...(await askHost("save", { tabs: tabIds, close: true })) });
     }
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = (error instanceof Error ? error.message : String(error)).replace(/\.?$/, ".");
     await setNotice({ state: "failed", error: `The save stopped: ${reason} Tabs that weren't saved are still open.` });
   } finally {
-    saving = false;
+    savingWindows.delete(windowId);
   }
 }

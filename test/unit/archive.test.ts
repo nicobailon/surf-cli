@@ -581,6 +581,26 @@ describe("what the user's icon and archive page get", () => {
     expect(new TextEncoder().encode(JSON.stringify(reply)).length).toBeLessThan(1_000_000);
   });
 
+  it("cuts an excerpt around its match when the page has text without spaces beside it", async () => {
+    const blob = "x".repeat(150_000);
+    const tabs = [1, 2, 3].map((id) => tab(id, `https://example.com/${id}`));
+    await asUser("save", {}, replies(tabs, `${blob} the quarterly figures ${blob}`));
+    const reply = await asUser("search", { query: "quarterly" });
+    expect(new TextEncoder().encode(JSON.stringify(reply)).length).toBeLessThan(10_000);
+    const { excerpt } = reply.pages[0].pageContent;
+    expect(excerpt).toContain(" the \u0002quarterly\u0003 figures ");
+    expect(excerpt.startsWith("…xxx") && excerpt.endsWith("xxx…")).toBe(true);
+    // The match itself can be the long part: it is cut, and its mark still ends.
+    const long = (await asUser("search", { query: "xxxx" })).pages[0].pageContent.excerpt;
+    expect(long.length).toBeLessThan(700);
+    expect(long.split("\u0002")).toHaveLength(2);
+    expect(long.indexOf("\u0003")).toBeGreaterThan(long.indexOf("\u0002"));
+
+    const asAgent = await archive.run("archive.search", { query: "quarterly" }, {});
+    expect(JSON.stringify(asAgent).length).toBeLessThan(10_000);
+    expect(asAgent.pages[0].pageContent.excerpt).toContain(" the quarterly figures ");
+  });
+
   it("runs only what the page and the icon need", async () => {
     for (const name of ["show", "private", "constructor"]) {
       await expect(asUser(name, {})).rejects.toThrow(`Unknown archive request: ${name}`);

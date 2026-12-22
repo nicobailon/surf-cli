@@ -195,20 +195,20 @@ async function normalWindowId(): Promise<number | undefined> {
 
 /**
  * Brings the window's archive page to its front, opening it if there is none (in its new-tab page,
- * when it has one), and returns its tab. An incognito window can't show it, so a normal one does.
+ * when it has one), and returns that tab. An incognito window can't show it, so a normal one does.
  */
-export async function openArchivePage(windowId: number): Promise<number | undefined> {
+export async function openArchivePage(windowId: number): Promise<chrome.tabs.Tab | undefined> {
   const url = archivePageUrl();
   let target: number | undefined = windowId;
   if ((await chrome.windows.get(windowId)).incognito) target = await normalWindowId();
-  if (target === undefined) return (await chrome.windows.create({ url }))?.tabs?.[0]?.id;
+  if (target === undefined) return (await chrome.windows.create({ url }))?.tabs?.[0];
   const tabs = await chrome.tabs.query({ windowId: target });
   const open = tabs.find(isArchivePage);
   const tab =
     open ?? tabs.find((item) => !item.pinned && /^[a-z-]+:\/\/(newtab|new-tab-page)\/?$/i.test(tabUrl(item)));
-  if (tab?.id === undefined) return (await chrome.tabs.create({ windowId: target, url })).id;
+  if (tab?.id === undefined) return chrome.tabs.create({ windowId: target, url });
   await chrome.tabs.update(tab.id, { active: true, ...(open ? {} : { url }) });
-  return tab.id;
+  return tab;
 }
 
 /** Opens a saved page, in a background tab unless asked, never in an incognito window. */

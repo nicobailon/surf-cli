@@ -447,6 +447,11 @@ surf tab.group --name "Work" --color blue
 
 Click Surf's toolbar icon to save this window's tabs with the text of their pages and close them, then find them again later by any word that was on the page. The archive is one file on this computer, `~/.surf/state/archive/archive.db`. It needs Node 22.16 or newer (or 24 and newer), and the browser open: Surf's native host, which runs with it, is the only program that opens the file.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/archive-page-dark.png">
+  <img src="docs/images/archive-page-light.png" alt="The archive page after a save: a notice of what was saved and what stayed open, a search box, site and date filters, and the saved pages by group" width="700">
+</picture>
+
 The click saves every tab in the window, or only the selected ones when several are selected, and brings the archive page to the front. There you can search, filter by site and by when a page was saved, reopen a page or a whole group, and forget pages, their text or a whole site. The page stays open when you clear a window; to see it without saving anything, right-click the icon, choose Options, then "Open the archive".
 
 Agents use the same archive from the command line, by the same rules, but their saves leave tabs open unless they add `--close`:
