@@ -12,6 +12,8 @@ type SavedPage = {
   savedAt: string;
   saved: "text" | "link";
   linkReason?: string;
+  tags: string[];
+  note?: string;
   group: { id: string; name?: string; color?: string; size: number };
   pageContent: { title: string; excerpt?: string };
 };
@@ -19,8 +21,11 @@ type SearchReply = {
   total: number;
   pages: SavedPage[];
   sites: Array<{ site: string; count: number }>;
+  tags: Array<{ tag: string; count: number }>;
+  groups: string[];
 };
 
+// The host gives this many pages at a time.
 const PAGE_SIZE = 50;
 const SITES_SHOWN = 8;
 const DAY_MS = 86_400_000;
@@ -47,6 +52,9 @@ const searchBox = byId<HTMLInputElement>("search");
 const results = byId("results");
 
 let site: string | undefined;
+let tag: string | undefined;
+/** The ids of the pages ticked, for Move to and Add tag. */
+const selected = new Set<string>();
 let days: number | undefined;
 let shown: SavedPage[] = [];
 let total = 0;
@@ -148,6 +156,124 @@ function confirmWith(text: string, choices: string[]): Promise<string> {
   });
 }
 
+/** Asks for a line or a note; null when it is cancelled. */
+function askFor(
+  label: string,
+  save: string,
+  field: HTMLInputElement | HTMLTextAreaElement,
+): Promise<string | null> {
+  const dialog = byId<HTMLDialogElement>("write");
+  field.setAttribute("aria-label", label);
+  byId("write-form").replaceChildren(
+    el("p", {}, label),
+    field,
+    // First, so that Enter in the field saves.
+    el("button", { value: "save", className: "solid" }, save),
+    el("button", { value: "", formNoValidate: true }, "Cancel"),
+  );
+  dialog.returnValue = "";
+  dialog.showModal();
+  field.focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue ? field.value : null), {
+      once: true,
+    });
+  });
+}
+
+const lineField = (list: string, maxLength: number) => {
+  const field = el("input", { type: "text", required: true, maxLength });
+  field.setAttribute("list", list);
+  return field;
+};
+
+/** Changes the archive and shows the result, in a list as long as the one there was. */
+async function change(command: string, args: object): Promise<void> {
+  await ask(command, args);
+  await search(0, shown.length);
+}
+
+async function changeSelected(command: string, args: object): Promise<void> {
+  const ids = [...selected];
+  await ask(command, { ids, ...args });
+  selected.clear();
+  await search(0, shown.length);
+  // The button that was pressed is disabled now, which takes the keyboard's focus from it.
+  results.focus({ preventScroll: true });
+}
+
+async function moveSelected(): Promise<void> {
+  const group = await askFor(
+    `Move ${plural(selected.size, "page")} to which group? A new name makes a new group.`,
+    "Move",
+    lineField("group-names", 200),
+  );
+  if (group !== null) await changeSelected("move", { group });
+}
+
+async function tagSelected(): Promise<void> {
+  const tags = await askFor(
+    `Tag ${plural(selected.size, "page")} with what? Separate tags with commas.`,
+    "Add",
+    lineField("tag-names", 200),
+  );
+  if (tags !== null) await changeSelected("tag", { add: tags.split(",").filter((name) => name.trim()) });
+}
+
+async function editNote(page: SavedPage): Promise<void> {
+  const text = await askFor(
+    page.note ? "Change the note, or clear it to remove it." : "Add a note. Search finds its words.",
+    "Save",
+    el("textarea", { value: page.note ?? "", maxLength: 2000 }),
+  );
+  if (text !== null) await change("note", { id: page.id, text });
+}
+
+function tick(key: string, ids: string[], label: string): HTMLInputElement {
+  const box = keyed(el("input", { type: "checkbox", checked: ids.every((id) => selected.has(id)) }), `tick ${key}`);
+  box.setAttribute("aria-label", label);
+  box.addEventListener("change", () => {
+    for (const id of ids) {
+      if (box.checked) selected.add(id);
+      else selected.delete(id);
+    }
+    drawSelection();
+  });
+  box.dataset.ids = ids.join(" ");
+  return box;
+}
+
+/** Shows what is ticked: a group's box follows its pages' boxes, and the buttons need one. */
+function drawSelection(): void {
+  for (const box of document.querySelectorAll<HTMLInputElement>("input[data-ids]")) {
+    box.checked = (box.dataset.ids ?? "").split(" ").every((id) => selected.has(id));
+  }
+  for (const id of ["move", "add-tag"]) {
+    const button = byId<HTMLButtonElement>(id);
+    button.disabled = selected.size === 0;
+    button.title = selected.size === 0 ? "Tick pages first" : plural(selected.size, "page");
+  }
+}
+
+function tagChip(page: SavedPage, name: string): HTMLElement {
+  const show = keyed(
+    el("button", { type: "button", title: `Show pages tagged ${name}` }, name),
+    `show ${page.id} ${name}`,
+  );
+  show.addEventListener("click", () => {
+    tag = name;
+    search().catch(showError);
+  });
+  const remove = action(
+    "×",
+    () => change("tag", { ids: [page.id], remove: [name] }),
+    "",
+    `untag ${page.id} ${name}`,
+  );
+  remove.setAttribute("aria-label", `Remove the tag ${name}`);
+  return el("span", { className: "tag" }, show, remove);
+}
+
 async function reopen(ids: string[], active: boolean): Promise<void> {
   const { id: windowId } = await chrome.windows.getCurrent();
   const { failed } = await ask<{ failed: Array<{ reason: string }> }>("restore", {
@@ -160,11 +286,17 @@ async function reopen(ids: string[], active: boolean): Promise<void> {
   }
 }
 
-async function forget(what: object, text: string, choices = ["Forget"]): Promise<void> {
+async function forget(
+  what: object,
+  text: string,
+  choices = ["Forget"],
+  after: () => Promise<void> = async () => undefined,
+): Promise<void> {
   const choice = await confirmWith(text, choices);
   if (!choice) return;
   await ask("forget", { ...what, textOnly: choice === "Forget its text" });
-  await search();
+  await after();
+  await search(0, shown.length);
 }
 
 function excerptOf(text: string): HTMLParagraphElement {
@@ -209,13 +341,19 @@ function pageItem(page: SavedPage): HTMLLIElement {
   return el(
     "li",
     {},
+    tick(page.id, [page.id], `Select ${title || page.url}`),
     el(
       "div",
       { className: "page" },
       link,
       el("div", { className: "meta" }, facts.join(" · ")),
       ...(summary ? [excerptOf(summary)] : []),
+      ...(page.note ? [el("p", { className: "note" }, page.note)] : []),
+      ...(page.tags.length > 0
+        ? [el("div", { className: "tags" }, ...page.tags.map((name) => tagChip(page, name)))]
+        : []),
     ),
+    action(page.note ? "Edit note" : "Add note", () => editNote(page), "quiet", `note ${page.id}`),
     action(
       "Forget",
       () =>
@@ -233,7 +371,15 @@ function pageItem(page: SavedPage): HTMLLIElement {
 function groupSection(pages: SavedPage[]): HTMLElement {
   const { id, name, color, size } = pages[0].group;
   const label = name ?? savedTime(pages[0].savedAt);
-  const head = el("div", { className: "group-head" });
+  const head = el(
+    "div",
+    { className: "group-head" },
+    tick(
+      id,
+      pages.map((page) => page.id),
+      `Select the pages shown in ${label}`,
+    ),
+  );
   if (color) {
     const dot = el("span", { className: "dot", title: `${color} tab group` });
     dot.style.background = GROUP_COLORS[color] ?? GROUP_COLORS.grey;
@@ -253,7 +399,13 @@ function groupSection(pages: SavedPage[]): HTMLElement {
 }
 
 /** One line of the filter column: pressed when it is on, and pressing it again turns it off. */
-function filter(label: string, on: boolean, toggle: () => void, count?: number): HTMLButtonElement {
+function filter(
+  kind: "tag" | "site" | "period",
+  label: string,
+  on: boolean,
+  toggle: () => void,
+  count?: number,
+): HTMLButtonElement {
   const button = keyed(
     el(
       "button",
@@ -261,7 +413,7 @@ function filter(label: string, on: boolean, toggle: () => void, count?: number):
       label,
       ...(count === undefined ? [] : [el("span", {}, String(count))]),
     ),
-    `filter ${label}`,
+    `${kind} ${label}`,
   );
   button.setAttribute("aria-pressed", String(on));
   button.addEventListener("click", () => {
@@ -278,6 +430,7 @@ function siteFilters(sites: SearchReply["sites"]): Node[] {
   }
   const lines: Node[] = listed.map(({ site: name, count }) =>
     filter(
+      "site",
       name,
       name === site,
       () => {
@@ -303,9 +456,26 @@ function siteFilters(sites: SearchReply["sites"]): Node[] {
   return lines;
 }
 
+function tagFilters(tags: SearchReply["tags"]): Node[] {
+  const listed = tags.some((item) => item.tag === tag) || !tag ? tags : [{ tag, count: 0 }, ...tags];
+  return listed.map(({ tag: name, count }) =>
+    filter(
+      "tag",
+      name,
+      name === tag,
+      () => {
+        tag = name === tag ? undefined : name;
+      },
+      count,
+    ),
+  );
+}
+
+const nameOptions = (names: string[]) => names.map((value) => el("option", { value }));
+
 const periodFilters = () =>
   PERIODS.map(([label, length]) =>
-    filter(label, length === days, () => {
+    filter("period", label, length === days, () => {
       days = length === days ? undefined : length;
     }),
   );
@@ -314,8 +484,13 @@ function render(reply: SearchReply): void {
   byId("total").textContent = plural(reply.total, "page");
   byId("sites").replaceChildren(...siteFilters(reply.sites));
   byId("saved").replaceChildren(...periodFilters());
+  byId("tags").replaceChildren(...tagFilters(reply.tags));
+  byId("tags-filter").hidden = reply.tags.length === 0 && !tag;
+  byId("group-names").replaceChildren(...nameOptions(reply.groups));
+  byId("tag-names").replaceChildren(...nameOptions(reply.tags.map((item) => item.tag)));
+  for (const id of selected) if (!shown.some((page) => page.id === id)) selected.delete(id);
   const groups = groupBy(shown, (page) => page.group.id);
-  const filtered = Boolean(searchBox.value.trim() || site || days);
+  const filtered = Boolean(searchBox.value.trim() || site || tag || days);
   results.replaceChildren(
     ...[...groups.values()].map(groupSection),
     ...(shown.length === 0
@@ -333,33 +508,52 @@ function render(reply: SearchReply): void {
       ? [action(`Show more (${reply.total - shown.length} left)`, () => search(shown.length), "more", "more")]
       : []),
   );
+  drawSelection();
 }
 
-async function search(offset = 0): Promise<void> {
+/** Lists the pages that match, from the start or, for "Show more", from offset on: at least `atLeast` of them, if there are. */
+async function search(offset = 0, atLeast = 0): Promise<void> {
   const number = ++latestSearch;
-  const reply = await ask<SearchReply>("search", {
+  const filters = {
     query: searchBox.value.trim() || undefined,
     site,
+    tag,
     since: days ? Date.now() - days * DAY_MS : undefined,
-    limit: PAGE_SIZE,
-    offset,
-  });
+  };
+  const reply = await ask<SearchReply>("search", { ...filters, offset });
   // An older search can answer after a newer one.
   if (number !== latestSearch) return;
   // Pages were saved or forgotten elsewhere since the list began, so its next part isn't at this offset.
   if (offset > 0 && reply.total !== total) return search();
+  const { pages } = reply;
+  while (pages.length < Math.min(atLeast, reply.total)) {
+    const part = await ask<SearchReply>("search", { ...filters, offset: pages.length });
+    if (number !== latestSearch) return;
+    if (part.pages.length === 0) break;
+    pages.push(...part.pages);
+  }
   // Coming back to the page searches again; the same answer keeps the list, its scroll and its focus.
-  const answer = JSON.stringify([searchBox.value, site, days, offset, reply]);
+  const answer = JSON.stringify([searchBox.value, site, tag, days, offset, reply]);
   if (answer === drawn) return;
   drawn = answer;
-  const listed = new Set(offset === 0 ? [] : shown.map((page) => page.id));
-  const added = reply.pages.filter((page) => !listed.has(page.id));
-  shown = offset === 0 ? added : [...shown, ...added];
+  const listed = new Map((offset === 0 ? [] : shown).map((page) => [page.id, page]));
+  const first = pages.find((page) => !listed.has(page.id));
+  for (const page of pages) listed.set(page.id, page);
+  shown = [...listed.values()];
   total = reply.total;
   // After "Show more", the keyboard goes on from the first page it added.
-  const next = offset > 0 && added.length > 0 ? `open ${added[0].id}` : undefined;
+  const next = offset > 0 && first ? `open ${first.id}` : undefined;
   keepFocus(() => render(reply), next);
 }
+
+const reasonList = (reasons: string[], noun: string) =>
+  el(
+    "ul",
+    {},
+    ...[...groupBy(reasons, (reason) => reason)].map(([reason, same]) =>
+      el("li", {}, `${reason}${same.length > 1 ? ` (${same.length} ${noun}s)` : ""}`),
+    ),
+  );
 
 function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   if (notice.state === "saving") {
@@ -369,7 +563,61 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
   if (notice.state === "failed") {
     return el("div", { className: "notice failed" }, el("p", {}, notice.error), dismiss);
   }
-  const { saved, closed, open, closeError } = notice;
+  if (notice.state === "undone") {
+    const { ids, failed } = notice;
+    return el(
+      "div",
+      { className: "notice" },
+      el(
+        "div",
+        {},
+        el(
+          "p",
+          {},
+          `${plural(ids.length, "tab")} ${ids.length === 1 ? "is" : "are"} open again. The archive keeps ${ids.length === 1 ? "its page" : "their pages"}.`,
+        ),
+        ...(failed.length > 0
+          ? [el("p", { className: "muted" }, "Not reopened:"), reasonList(failed, "tab")]
+          : []),
+      ),
+      el(
+        "div",
+        {},
+        ...(ids.length > 0
+          ? [
+              action("Forget those pages", () =>
+                forget(
+                  { ids },
+                  `Forget the ${plural(ids.length, "page")} this save made? This can't be undone.`,
+                  ["Forget"],
+                  () => chrome.storage.session.remove(key),
+                ),
+              ),
+            ]
+          : []),
+        dismiss,
+      ),
+    );
+  }
+  const { id, saved, closed, open, closeError } = notice;
+  const undo =
+    id && (closed > 0 || closeError)
+      ? [
+          action("Undo", async () => {
+            const { reopened, stillOpen, failed } = await ask<{
+              reopened: string[];
+              stillOpen: string[];
+              failed: Array<{ reason: string }>;
+            }>("undo", { id });
+            const undone: ArchiveSaveNotice = {
+              state: "undone",
+              ids: [...reopened, ...stillOpen],
+              failed: failed.map(({ reason }) => reason),
+            };
+            await chrome.storage.session.set({ [key]: undone });
+          }),
+        ]
+      : [];
   const headline =
     saved === 0
       ? "Nothing to save in that window."
@@ -378,9 +626,7 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
         : closed === saved
           ? `Saved and closed ${plural(saved, "tab")}.`
           : `Saved ${plural(saved, "tab")}, closed ${closed}.`;
-  const reasons = [...groupBy(open, (reason) => reason)].map(([reason, tabs]) =>
-    el("li", {}, `${reason}${tabs.length > 1 ? ` (${tabs.length} tabs)` : ""}`),
-  );
+
   return el(
     "div",
     { className: "notice" },
@@ -388,9 +634,11 @@ function noticeBox(notice: ArchiveSaveNotice, key: string): HTMLElement {
       "div",
       {},
       el("p", {}, headline),
-      ...(reasons.length > 0 ? [el("p", { className: "muted" }, "Left open:"), el("ul", {}, ...reasons)] : []),
+      ...(open.length > 0
+        ? [el("p", { className: "muted" }, "Left open:"), reasonList(open, "tab")]
+        : []),
     ),
-    dismiss,
+    el("div", {}, ...undo, dismiss),
   );
 }
 
@@ -417,11 +665,15 @@ async function onSessionChange(changes: Record<string, chrome.storage.StorageCha
   const own = await showNotice();
   const ended = notices.filter((key) => {
     const notice = changes[key].newValue as ArchiveSaveNotice | undefined;
-    return notice && notice.state !== "saving";
+    // A save changes the archive; an undo doesn't.
+    return notice?.state === "done" || notice?.state === "failed";
   });
   if (ended.includes(own)) await search();
   else if (ended.length > 0) await refresh();
 }
+
+byId("move").addEventListener("click", () => moveSelected().catch(showError));
+byId("add-tag").addEventListener("click", () => tagSelected().catch(showError));
 
 let typing: ReturnType<typeof setTimeout> | undefined;
 searchBox.addEventListener("input", () => {

@@ -63,8 +63,11 @@
       button.solid.danger { background: var(--danger); }
       :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       #results:focus { outline: none; }
+      .search-row { display: flex; gap: 8px; flex-wrap: wrap; }
+      .search-row button { border: 1px solid var(--line); background: var(--surface); padding: 4px 14px; }
+      button:disabled { color: var(--muted); cursor: default; opacity: 0.6; }
       #search {
-        width: 100%;
+        flex: 1 1 260px;
         padding: 12px 14px;
         font-size: 17px;
         background: var(--surface);
@@ -120,6 +123,14 @@
       .page { flex: 1; min-width: 0; overflow-wrap: anywhere; }
       .title { color: var(--text); font-weight: 550; text-decoration: none; text-align: left; padding: 0; }
       .title:hover { color: var(--accent); background: none; text-decoration: underline; }
+      .page input, .group-head input, li > input { accent-color: var(--accent); }
+      li > input { margin: 5px 0 0; }
+      .group-head input { margin: 0; }
+      .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+      .tag { background: var(--accent-soft); border-radius: 999px; font-size: 12px; display: inline-flex; align-items: center; }
+      .tag button { font-size: 12px; padding: 1px 4px 1px 9px; color: var(--text); }
+      .tag button + button { padding: 1px 8px 1px 3px; color: var(--muted); }
+      .note { margin: 6px 0 0; font-size: 14px; white-space: pre-wrap; border-left: 3px solid var(--accent); padding-left: 10px; }
       .excerpt { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
       mark { background: var(--mark); color: var(--text); border-radius: 3px; padding: 0 1px; }
       .empty { text-align: center; padding: 48px 16px; }
@@ -134,7 +145,18 @@
         max-width: 420px;
       }
       dialog::backdrop { background: rgb(0 0 0 / 40%); }
-      dialog p { margin: 0 0 16px; }
+      dialog p { margin: 0 0 16px; width: 100%; }
+      dialog textarea, dialog input {
+        width: 100%;
+        margin-bottom: 16px;
+        padding: 8px 10px;
+        font: inherit;
+        color: inherit;
+        background: var(--page);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      dialog textarea { min-height: 96px; resize: vertical; }
       dialog form { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
     </style>
   </head>
@@ -146,9 +168,17 @@
       </header>
       <div id="notice" aria-live="polite"></div>
       <div id="error" role="alert"></div>
-      <input id="search" type="search" placeholder="Search the pages you saved" aria-label="Search the pages you saved" autofocus />
+      <div class="search-row">
+        <input id="search" type="search" placeholder="Search the pages you saved" aria-label="Search the pages you saved" autofocus />
+        <button type="button" id="move" disabled>Move to…</button>
+        <button type="button" id="add-tag" disabled>Add tag</button>
+      </div>
       <div class="columns">
         <nav class="filters" aria-label="Filters">
+          <div role="group" aria-labelledby="tags-label" id="tags-filter" hidden>
+            <h2 id="tags-label">Tags</h2>
+            <div id="tags"></div>
+          </div>
           <div role="group" aria-labelledby="sites-label">
             <h2 id="sites-label">Sites</h2>
             <div id="sites"></div>
@@ -170,6 +200,11 @@
       <p id="confirm-text"></p>
       <form method="dialog" id="confirm-buttons"></form>
     </dialog>
+    <dialog id="write">
+      <form method="dialog" id="write-form"></form>
+    </dialog>
+    <datalist id="group-names"></datalist>
+    <datalist id="tag-names"></datalist>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

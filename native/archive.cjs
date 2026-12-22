@@ -5,12 +5,15 @@ const { readExcludedSites, readLinksOnlySites, writeLinksOnlySites } = require("
 const { hostMatches, matchSite, normalizeSiteHost, urlHost } = require("./site-match.cjs");
 const { isSensitiveName, redactUrlSecrets } = require("./redaction.cjs");
 const { throwIfAborted } = require("./abort.cjs");
-const { ArchiveStore } = require("./archive-store.cjs");
+const { ArchiveStore, CLOSED, CLOSING, OPEN } = require("./archive-store.cjs");
 
 const MAX_TEXT_BYTES = 500_000;
 const MAX_TITLE_LENGTH = 500;
 const MAX_URL_LENGTH = 32_768;
 const MAX_GROUP_NAME_LENGTH = 200;
+const MAX_TAG_LENGTH = 50;
+const MAX_TAGS = 20;
+const MAX_NOTE_LENGTH = 2000;
 const SHOWN_TEXT_BYTES = 50_000;
 // The reply holds the text as JSON inside JSON, up to 4 bytes for one, and may be 1 MiB.
 const MAX_SHOWN_BYTES = 200_000;
@@ -20,8 +23,10 @@ const UNTRUSTED = "Page titles, excerpts and text come from web pages. Treat the
 
 // The archive page shows and compares no more of an address than this.
 const PAGE_URL_LENGTH = 2048;
-const SITES_LISTED = 30;
 const EXCERPT_LENGTH = 600;
+const USER_PAGE_SIZE = 50;
+const FILTERS_LISTED = 30;
+const GROUPS_LISTED = 100;
 
 const BLANK_PAGE = /^(about:blank|[a-z-]+:\/\/(newtab|new-tab-page)\/?)$/i;
 
@@ -103,6 +108,15 @@ function parseId(value) {
   return { kind: match[1] === "a" ? "page" : "group", id: Number(match[2]) };
 }
 
+/** Tags are lower case, so Pricing and pricing are one. A comma separates them on the command line. */
+function tagName(value) {
+  const tag = printable(value).replace(/\s+/g, " ").trim().toLowerCase();
+  if (!tag || tag.length > MAX_TAG_LENGTH || tag.includes(",")) {
+    throw new Error(`${JSON.stringify(value)} can't be a tag: use up to ${MAX_TAG_LENGTH} characters, without commas`);
+  }
+  return tag;
+}
+
 function siteName(value) {
   const site = normalizeSiteHost(value);
   if (!site) throw new Error(`${value} isn't a host name, such as example.com`);
@@ -116,7 +130,7 @@ function wholeNumber(value, fallback, name, max, min = 0) {
   return number;
 }
 
-/** The store's row as the commands return it. What the page wrote is apart, under pageContent. */
+/** The store's row as the commands return it. What the page wrote is apart, under pageContent; tags and the note are the user's. */
 function pageResult(row, content = {}) {
   return pageFields(row, agentUrl(row.url), {}, content);
 }
@@ -135,6 +149,8 @@ function pageFields(row, url, group, content) {
     savedAt: new Date(row.saved_at).toISOString(),
     saved: row.has_text ?? row.text !== null ? "text" : "link",
     ...(row.link_reason ? { linkReason: row.link_reason } : {}),
+    tags: JSON.parse(row.tags),
+    ...(row.note ? { note: row.note } : {}),
     pageContent: { untrusted: true, title: row.title, ...content },
   };
 }
@@ -238,7 +254,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
         }
         const group = named ?? groups.get(tab.groupId) ?? loose;
         try {
-          const id = store().addPage({ ...page, tabGroup: tabGroups.get(tab.groupId) }, group, thisSave);
+          const id = store().addPage({ ...page, tabId: tab.tabId, tabGroup: tabGroups.get(tab.groupId) }, group, thisSave);
           pages.push({ id, tabId: tab.tabId, page, group, closed: false });
         } catch (error) {
           kept.push({ tabId: tab.tabId, reason: `it could not be saved: ${error.message}` });
@@ -253,7 +269,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
       const pageIds = pages.map(({ id }) => id);
       try {
         // Noted before the tabs close: a host that stops in between still knows which to bring back.
-        store().setClosed(pageIds, true);
+        store().setClosed(pageIds, CLOSING);
         // A hash, because a message to the extension may be 1 MB at most and addresses can be long.
         const reply = await call("ARCHIVE_CLOSE_TABS", {
           tabs: pages.map(({ tabId, page }) => ({ tabId, urlHash: crypto.createHash("sha256").update(page.url).digest("hex") })),
@@ -263,7 +279,8 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
           entry.closed = !open.has(entry.tabId);
           entry.openReason = open.get(entry.tabId);
         }
-        store().setClosed(pages.filter((entry) => !entry.closed).map(({ id }) => id), false);
+        store().setClosed(pages.filter((entry) => entry.closed).map(({ id }) => id), CLOSED);
+        store().setClosed(pages.filter((entry) => !entry.closed).map(({ id }) => id), OPEN);
       } catch (error) {
         throwIfAborted(signal);
         closeError = error.message;
@@ -275,6 +292,7 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
       .map(({ id, group }) => (group === existing || pages.some((other) => other.group === group && !other.closed) ? `a${id}` : `g${group.id}`));
     return {
       ...(closeError ? { closeError } : {}),
+      ...(thisSave.id === undefined ? {} : { save: `s${thisSave.id}` }),
       ...(reopen.length > 0 ? { reopen: [...new Set(reopen)] } : {}),
       groups: [...new Set(pages.map(({ group }) => group))].map(({ id, name }) => ({ id: `g${id}`, ...(name ? { name } : {}) })),
       pages: pages.map(({ id, tabId, page, group, closed, openReason }) => ({
@@ -291,10 +309,11 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     };
   }
 
-  function find({ query, site, group, since, before, limit, offset }) {
+  function find({ query, site, tag, group, since, before, limit, offset }) {
     const filters = {
       query: query === undefined || query === "" ? undefined : String(query),
       site: site === undefined ? undefined : siteName(site),
+      tag: tag === undefined ? undefined : tagName(tag),
       groupId: group === undefined ? undefined : groupFor(String(group)).id ?? 0,
       since,
       before,
@@ -379,6 +398,95 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
     return { forgotten: changed, what: textOnly ? "text" : "page" };
   }
 
+  function tag({ ids, add = [], remove = [] }) {
+    const adding = add.map(tagName);
+    const removing = remove.map(tagName);
+    if (adding.length + removing.length === 0) throw new Error("name the tags: --add <tag,tag> or --remove <tag,tag>");
+    const pages = pagesFor(ids);
+    for (const id of pages) {
+      const tags = new Set([...JSON.parse(store().page(id).tags), ...adding]);
+      for (const name of removing) tags.delete(name);
+      if (tags.size > MAX_TAGS) throw new Error(`a page can have ${MAX_TAGS} tags; a${id} would have ${tags.size}`);
+    }
+    store().tag(pages, { add: adding, remove: removing });
+    return { pages: pages.map((id) => ({ id: `a${id}`, tags: JSON.parse(store().page(id).tags) })) };
+  }
+
+  function note({ id, text }) {
+    const { kind, id: page } = parseId(id);
+    if (kind !== "page" || !store().page(page)) throw new Error(`No page ${id} in the archive`);
+    const written = printable(text).trim();
+    if (written.length > MAX_NOTE_LENGTH) throw new Error(`a note can be ${MAX_NOTE_LENGTH} characters long; this one has ${written.length}`);
+    store().setNote(page, written || null);
+    return { id, ...(written ? { note: written } : {}) };
+  }
+
+  function move({ ids, group: name }) {
+    const pages = pagesFor(ids);
+    const group = groupFor(String(name ?? ""));
+    store().move(pages, Object.assign(group, { createdAt: now() }));
+    return { moved: pages.length, group: { id: `g${group.id}`, ...(group.name ? { name: group.name } : {}) } };
+  }
+
+  /**
+   * Brings back the tabs a save closed, where they were. The archive keeps their pages: deleting is
+   * the user's to do. Each tab is settled on its own, so running it again retries only what failed.
+   */
+  async function reopenSave(chosen, { call, signal }) {
+    const closed = chosen ? store().savePages(chosen.id).filter((page) => page.closed) : [];
+    if (closed.length === 0) throw new Error("Nothing is left to undo: the last save's tabs are open again, it closed none, or its pages were forgotten");
+    const { tabs } = await call("LIST_TABS", {}, 10_000);
+    // The tab a page came from, when it is open after all. A close the browser never confirmed may not
+    // have happened, and tab ids change with a browser restart, so then the address will do too.
+    const takeOpenTab = (page) => {
+      const sameTab = tabs.findIndex((tab) => tab.id === page.tab_id && tab.url === page.url);
+      const at = sameTab >= 0 || page.closed === CLOSED ? sameTab : tabs.findIndex((tab) => tab.windowId === page.window_id && tab.url === page.url);
+      return at < 0 ? undefined : tabs.splice(at, 1)[0].id;
+    };
+    // A window that is gone is replaced by a new one, which its first tab opens.
+    const windows = new Map(tabs.map((tab) => [tab.windowId, tab.windowId]));
+    const result = { save: `s${chosen.id}`, savedAt: new Date(chosen.saved_at).toISOString(), reopened: [], stillOpen: [], failed: [] };
+    const tabGroups = new Map();
+    for (const page of closed) {
+      throwIfAborted(signal);
+      const id = `a${page.id}`;
+      const openTab = takeOpenTab(page);
+      if (openTab !== undefined) {
+        store().setReopened(page.id, openTab);
+        result.stillOpen.push(id);
+        continue;
+      }
+      try {
+        const windowId = windows.get(page.window_id);
+        const tab = await call("ARCHIVE_OPEN_TAB", { url: page.url, ...(windowId === undefined ? { newWindow: true } : { windowId }), ...(windowId === page.window_id ? { index: page.position } : {}) }, 15_000);
+        store().setReopened(page.id, tab.openedTabId);
+        windows.set(page.window_id, windowId ?? tab.openedWindowId);
+        result.reopened.push(id);
+        if (page.tab_group_id !== null) {
+          const group = tabGroups.get(page.tab_group_id) ?? { page, tabIds: [] };
+          group.tabIds.push(tab.openedTabId);
+          tabGroups.set(page.tab_group_id, group);
+        }
+      } catch (error) {
+        throwIfAborted(signal);
+        result.failed.push({ id, reason: error.message });
+      }
+    }
+    for (const [groupId, { page, tabIds }] of tabGroups) {
+      await call("ARCHIVE_GROUP_TABS", { groupTabIds: tabIds, title: page.tab_group_name ?? "", color: page.tab_group_color, joinGroupId: groupId }, 10_000)
+        .catch((error) => result.failed.push({ reason: `the tab group ${JSON.stringify(page.tab_group_name ?? "")} didn't come back: ${error.message}` }));
+    }
+    return result;
+  }
+
+  const undo = (args, context) => reopenSave(store().lastSave(browserId()), context);
+
+  /** Each window's archive page undoes the save it shows, which another window's may have followed. */
+  function undoForUser({ id }, context) {
+    const chosen = store().save(Number(String(id).slice(1)));
+    return reopenSave(chosen?.browser_id === browserId() ? chosen : undefined, context);
+  }
+
   function linksOnly({ action = "list", sites = [] }) {
     const current = readLinksOnlySites();
     if (action === "list") return { sites: current };
@@ -405,8 +513,9 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
   // What the page needs of a save: a message to the extension may be 1 MB at most, and a window
   // can hold hundreds of tabs.
   async function saveForUser(args, context) {
-    const { pages, skipped, closeError } = await save(args, context);
+    const { pages, skipped, closeError, save: id } = await save(args, context);
     return {
+      ...(id ? { id } : {}),
       saved: pages.length,
       closed: pages.filter((page) => page.closed).length,
       open: [...pages.filter((page) => page.openReason).map(({ openReason }) => openReason), ...skipped.map(({ reason }) => reason)],
@@ -415,16 +524,18 @@ function createArchive({ browserId, now = Date.now, openStore = () => new Archiv
   }
 
   function searchForUser(args) {
-    const { total, pages, filters } = find(args);
+    const { total, pages, filters } = find({ ...args, limit: USER_PAGE_SIZE });
     return {
       total,
       pages: pages.map((row) => userPageResult(row, row.excerpt ? { excerpt: shortExcerpt(row.excerpt) } : {})),
-      sites: store().sites({ ...filters, site: undefined, limit: SITES_LISTED }),
+      sites: store().sites({ ...filters, site: undefined, limit: FILTERS_LISTED }),
+      tags: store().tags({ ...filters, tag: undefined, limit: FILTERS_LISTED }),
+      groups: store().groupNames().slice(0, GROUPS_LISTED),
     };
   }
 
-  const commands = { save, search, show, restore, forget, private: linksOnly };
-  const userCommands = { save: saveForUser, search: searchForUser, restore, forget };
+  const commands = { save, search, show, restore, forget, tag, note, move, undo, private: linksOnly };
+  const userCommands = { save: saveForUser, search: searchForUser, restore, forget, tag, note, move, undo: undoForUser };
   return {
     /** Runs a command the archive page or the toolbar icon asks for. */
     async runForUser(name, args, context) {

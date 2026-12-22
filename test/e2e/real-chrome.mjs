@@ -2034,9 +2034,43 @@ setInterval(() => {}, 60_000);
   const archivePage = await pageAt(archivePageUrl);
   const archiveText = (selector) => archivePage.evaluate((css) => document.querySelector(css)?.innerText ?? "", selector);
   await waitFor(async () => (await archiveText("#notice")).includes("Saved and closed 2 tabs."), "the archive page's notice");
+  const savedNotice = await archiveText("#notice");
+  // Undo brings the two tabs back beside the one that stayed, and the archive keeps their pages.
+  const pressOnArchivePage = (label) => archivePage.evaluate((text) => {
+    [...document.querySelectorAll("button")].find((button) => button.textContent.startsWith(text) && !button.disabled).click();
+  }, label);
+  await pressOnArchivePage("Undo");
+  await waitFor(async () => (await archiveText("#notice")).includes("2 tabs are open again. The archive keeps their pages."), "the archive page's undo");
+  const undoneTabs = (await iconWindowTabs()).map((tab) => tab.url);
+  const nothingLeft = await runSurfExpectingFailure("archive", "undo");
+  if (
+    undoneTabs.length !== 4 ||
+    undoneTabs.indexOf(`${baseUrl}/feed?icon`) > undoneTabs.indexOf(`${baseUrl}/list?icon`) ||
+    !undoneTabs.includes(`${baseUrl}/feed?icon`) ||
+    !nothingLeft.stderr.includes("Nothing is left to undo")
+  ) {
+    throw new Error(`undo did not bring the tabs back once: ${JSON.stringify({ undoneTabs, nothingLeft })}`);
+  }
+  for (const tab of await iconWindowTabs()) if (tab.url.endsWith("?icon") && tab.url.startsWith(baseUrl)) await runSurf("tab.close", "--id", String(tab.id));
+  // Organising: a tag, a note and a new group, from the page.
+  await archivePage.bringToFront();
+  await archivePage.click(".pages input[type=checkbox]");
+  await pressOnArchivePage("Add tag");
+  await archivePage.type("#write input", "E2E tag");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(async () => (await archiveText("#tags")).includes("e2e tag"), "the archive page's tag");
+  await archivePage.click(".pages input[type=checkbox]");
+  await pressOnArchivePage("Move to");
+  await archivePage.type("#write input", "E2E group");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(async () => (await archiveText("#results")).includes("E2E group"), "the archive page's move");
+  const organised = JSON.parse(await runSurf("archive", "search", "--tag", "e2e tag", "--json"));
+  if (organised.total !== 1 || organised.pages[0].group.name !== "E2E group") {
+    throw new Error(`the archive page did not tag and move a page: ${JSON.stringify(organised)}`);
+  }
   await archivePage.type("#search", "quillmar");
   await waitFor(async () => (await archiveText("#total")) === "1 page" && (await archiveText("#results mark")) === "quillmarker", "the archive page's search");
-  const iconProof = { tabs: await iconWindowTabs(), notice: await archiveText("#notice"), results: await archiveText("#results") };
+  const iconProof = { tabs: await iconWindowTabs(), notice: savedNotice, results: await archiveText("#results") };
   if (
     !iconProof.tabs.some((tab) => tab.url === archivePageUrl && tab.active) ||
     !iconProof.tabs.some((tab) => tab.url.includes("bank.localhost")) ||
@@ -2048,7 +2082,7 @@ setInterval(() => {}, 60_000);
   await archivePage.click("#results .page a");
   await waitFor(async () => (await iconWindowTabs()).some((tab) => tab.active && tab.url === `${baseUrl}/feed?icon`), "a click on a saved page to reopen it");
   await archivePage.bringToFront();
-  await archivePage.click("#results .pages button");
+  await archivePage.evaluate(() => [...document.querySelectorAll(".pages button")].find((button) => button.textContent === "Forget").click());
   await archivePage.click('#confirm button[value="Forget page"]');
   await waitFor(async () => (await archiveText("#results")).includes("No saved pages match."), "the archive page to forget");
   if ((await runSurf("archive", "search", "quillmarker")) !== "No saved pages match\n") throw new Error("a page forgotten on the archive page is still found");
@@ -2103,8 +2137,8 @@ setInterval(() => {}, 60_000);
   await searchArchiveFor("seedword");
   await waitFor(async () => (await archiveText("#total")) === "120 pages" && (await archiveText("#error")) === "", "the error to go");
   // The filter's count is what it gives, and it keeps the focus.
-  const seedCount = await archivePage.evaluate(() => document.querySelector('[data-key="filter seed.test"] span').textContent);
-  await focusKey("filter seed.test");
+  const seedCount = await archivePage.evaluate(() => document.querySelector('[data-key="site seed.test"] span').textContent);
+  await focusKey("site seed.test");
   await archivePage.keyboard.press("Space");
   await waitFor(async () => (await archiveText("#total")) === `${seedCount} pages`, "the site filter to give the pages it counted");
   const focusAfterFilter = await focusedKey();
@@ -2122,6 +2156,23 @@ setInterval(() => {}, 60_000);
     await new Promise((done) => setTimeout(done, 500));
   });
   const rowsAfterOther = (await rowKeys()).length;
+  // A note far down keeps the list's length and the keyboard's place. Without a search, whose best
+  // match first can change with a note.
+  await searchArchiveFor("");
+  await waitFor(async () => (await rowKeys()).length === 50, "the whole archive's list");
+  await focusKey("more");
+  await archivePage.keyboard.press("Enter");
+  await waitFor(async () => (await rowKeys()).length === 100, "the whole archive's next part");
+  const noteKey = (await rowKeys())[80].replace("open", "note");
+  await focusKey(noteKey);
+  await archivePage.keyboard.press("Enter");
+  await archivePage.type("#write textarea", "e2e note");
+  await archivePage.click('#write button[value="save"]');
+  await waitFor(async () => (await archiveText("#results")).includes("e2e note"), "the archive page's note");
+  const afterNote = { rows: (await rowKeys()).length, focus: await focusedKey() };
+  if (afterNote.rows !== 100 || afterNote.focus !== noteKey) throw new Error(`a note moved the archive page's list: ${JSON.stringify(afterNote)}`);
+  await searchArchiveFor("seedword");
+  await waitFor(async () => (await archiveText("#total")) === "120 pages", "the search to come back");
   const newest = `open a${seed(500)}`;
   await focusKey("more");
   await archivePage.keyboard.press("Enter");
@@ -2144,7 +2195,7 @@ setInterval(() => {}, 60_000);
   const focusAfterForget = await focusedKey();
   const listProof = { focusAfterFilter, focusAfterMore, expectedFocus, rowsAfterOther, distinct: new Set(rowsAfterSave).size, rows: rowsAfterSave.length, focusAfterEscape, focusAfterForget };
   if (
-    focusAfterFilter !== "filter seed.test" || focusAfterMore !== expectedFocus || rowsAfterOther !== 100 ||
+    focusAfterFilter !== "site seed.test" || focusAfterMore !== expectedFocus || rowsAfterOther !== 100 ||
     listProof.rows !== 50 || listProof.distinct !== 50 || focusAfterEscape !== forgetKey || focusAfterForget !== forgetKey
   ) {
     throw new Error(`the archive page lost its list or the keyboard's place: ${JSON.stringify(listProof)}`);

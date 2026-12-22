@@ -1831,6 +1831,7 @@ const TOOLS = {
         args: ["words"],
         opts: {
           site: "Only this site and its subdomains",
+          tag: "Only pages with this tag",
           group: "Only this group, by id or name",
           since: "Saved since: 30m, 12h, 7d, 2w or a date",
           before: "Saved before: the same forms",
@@ -1863,6 +1864,29 @@ const TOOLS = {
           { cmd: "archive forget a12", desc: "One page" },
           { cmd: "archive forget --site example.com --text-only", desc: "A site's text" },
         ],
+      },
+      "archive tag": {
+        desc: "Add or remove tags on saved pages, or on every page of a group",
+        args: ["id..."],
+        opts: { add: "Tags to add, comma-separated", remove: "Tags to remove, comma-separated" },
+        examples: [{ cmd: 'archive tag a12 g4 --add "pricing,to read"', desc: "Two tags on a page and a group" }],
+      },
+      "archive note": {
+        desc: "Write a note on a saved page; search finds its words",
+        args: ["id", "text"],
+        opts: { clear: "Remove the note" },
+        examples: [{ cmd: 'archive note a12 "Compare with our plan"', desc: "Replaces the page's note" }],
+      },
+      "archive move": {
+        desc: "Move saved pages to another archive group, made if there is none of that name",
+        args: ["id..."],
+        opts: { group: "The group's name or id" },
+        examples: [{ cmd: 'archive move a12 a13 --group "Pricing research"', desc: "Two pages" }],
+      },
+      "archive undo": {
+        desc: "Reopen the tabs the last save in this browser closed, in their place and tab group; the archive keeps their pages",
+        args: [],
+        examples: [{ cmd: "archive undo", desc: "Run it again to retry a tab that didn't open" }],
       },
       "archive private": {
         desc: "List, add or remove the sites saved as links only (starts with mail and account sites)",

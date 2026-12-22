@@ -174,6 +174,29 @@ describe("tab archive messages from the host", () => {
     );
   });
 
+  it("puts reopened tabs back in the group they left, or in a new one when it is gone", async () => {
+    const { chrome, dispatch } = await browserWith([{ id: 1, url: "https://a.test/" }]);
+    const group = { type: "ARCHIVE_GROUP_TABS", groupTabIds: [1], title: "Work", color: "blue" };
+    chrome.tabGroups.get.mockResolvedValue({ id: 5, title: "Work", windowId: 1 });
+    await dispatch({ ...group, joinGroupId: 5 });
+    expect(chrome.tabs.group).toHaveBeenLastCalledWith({ tabIds: [1], groupId: 5 });
+    expect(chrome.tabGroups.update).not.toHaveBeenCalled();
+
+    // Gone, or its id is another group's now.
+    for (const old of [
+      Promise.reject(new Error("No group with id: 5.")),
+      Promise.resolve({ id: 5, title: "Other", windowId: 1 }),
+    ]) {
+      chrome.tabGroups.get.mockReturnValue(old);
+      await dispatch({ ...group, joinGroupId: 5 });
+      expect(chrome.tabs.group).toHaveBeenLastCalledWith({
+        tabIds: [1],
+        createProperties: { windowId: 1 },
+      });
+    }
+    expect(chrome.tabGroups.update).toHaveBeenLastCalledWith(1, { title: "Work", color: "blue" });
+  });
+
   it("reopens in the background, never in an incognito window", async () => {
     const { chrome, dispatch } = await browserWith([]);
     chrome.windows.getLastFocused.mockResolvedValue({ id: 8 });
@@ -188,6 +211,13 @@ describe("tab archive messages from the host", () => {
       openedWindowId: 9,
     });
     expect(chrome.tabs.create).toHaveBeenCalledWith({ windowId: 9, url, active: false });
+
+    chrome.windows.create.mockResolvedValue({ id: 12, tabs: [{ id: 41 }] });
+    expect(await dispatch({ type: "ARCHIVE_OPEN_TAB", url, newWindow: true })).toMatchObject({
+      openedTabId: 41,
+      openedWindowId: 12,
+    });
+    expect(chrome.windows.create).toHaveBeenCalledWith({ url, focused: false });
   });
 });
 

@@ -35,6 +35,7 @@ const PROVIDER_DEFAULT_TIMEOUT_SECONDS = {
   collect: 300,
   "archive.save": 300,
   "archive.restore": 300,
+  "archive.undo": 300,
 };
 
 function resolveRequestDeadlineMs(tool, args = {}) {

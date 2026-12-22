@@ -1045,7 +1045,7 @@ describe("native host protocol integration", () => {
       const url = "https://example.test/post?token=%3Credacted%3E";
       expect(await save).toMatchObject({
         code: 0,
-        stdout: `Saved 1 tab to g1 "Pricing"\n  a1  tab 41  text  ${url}\nClosed 1 tab. Reopen: surf archive restore g1\n`,
+        stdout: `Saved 1 tab to g1 "Pricing"\n  a1  tab 41  text  ${url}\nClosed 1 tab. Reopen: surf archive undo, or after another save surf archive restore g1\n`,
       });
 
       const untrusted =
@@ -1074,6 +1074,30 @@ describe("native host protocol integration", () => {
       }));
       expect(open.url).toBe("https://example.test/post?token=abc");
       expect((await restore).stdout).toBe("Opened 1 page; the archive keeps it\n  a1  tab 77\n");
+
+      const undo = surf("undo");
+      await answer(host, "LIST_TABS", () => ({ tabs: [] }));
+      await answer(host, "ARCHIVE_OPEN_TAB", () => ({ openedTabId: 78, openedWindowId: 1 }));
+      expect((await undo).stdout).toMatch(
+        /^Reopened 1 tab saved \d{4}-\d\d-\d\d \d\d:\d\d\nThe archive keeps its page\. To delete: surf archive forget a1\n$/,
+      );
+      expect((await surf("undo")).stderr).toContain("Error: Nothing is left to undo");
+      expect((await surf("undo", "s1")).code).toBe(1);
+
+      expect((await surf("tag", "g1", "--add", "Pricing,to read")).stdout).toBe(
+        "a1  pricing, to read\n",
+      );
+      expect((await surf("note", "a1", "Compare", "with", "ours")).stdout).toBe(
+        'a1 has the note "Compare with ours"\n',
+      );
+      // Without --clear, a note without text changes nothing.
+      expect((await surf("note", "a1")).code).toBe(1);
+      expect((await surf("move", "a1", "--group", "Reading")).stdout).toBe(
+        'Moved 1 page to g2 "Reading"\n',
+      );
+      expect((await surf("search", "ours", "--tag", "to read")).stdout).toContain(
+        '  tags: pricing, to read\n  note: "Compare with ours"\n',
+      );
 
       expect((await surf("forget", "a1")).stdout).toBe("Forgot 1 page\n");
       expect(await surf("show", "a1")).toMatchObject({
@@ -1127,7 +1151,12 @@ describe("native host protocol integration", () => {
       expect(close.tabs).toMatchObject([{ tabId: 1 }]);
       expect(await reply("ext-1")).toEqual({
         id: "ext-1",
-        result: { saved: 1, closed: 1, open: ["mybank.com is excluded (surf config exclude)"] },
+        result: {
+          id: "s1",
+          saved: 1,
+          closed: 1,
+          open: ["mybank.com is excluded (surf config exclude)"],
+        },
       });
 
       const search = { type: "ARCHIVE_REQUEST", command: "search", args: { query: "icon" } };
@@ -1342,6 +1371,10 @@ describe("native host protocol integration", () => {
         restore: ["a1"],
         forget: ["--site", "example.test"],
         private: [],
+        tag: ["a1", "--add", "x"],
+        note: ["a1", "x"],
+        move: ["a1", "--group", "x"],
+        undo: [],
       };
       for (const [name, args] of Object.entries(commands)) {
         const result = await runCli(

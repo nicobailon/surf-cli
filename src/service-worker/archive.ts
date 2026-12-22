@@ -212,39 +212,49 @@ export async function openArchivePage(windowId: number): Promise<chrome.tabs.Tab
   return tab;
 }
 
-/** Opens a saved page, in a background tab unless asked, never in an incognito window. */
+/** Opens a saved page, in a background tab or window unless asked, never in an incognito window. */
 export async function openArchiveTab({
   url,
   windowId,
+  newWindow = false,
+  index,
   active = false,
 }: {
   url: string;
   windowId?: number;
+  newWindow?: boolean;
+  index?: number;
   active?: boolean;
 }): Promise<{ openedTabId?: number; openedWindowId: number }> {
-  const target = windowId ?? (await normalWindowId());
+  const target = newWindow ? undefined : (windowId ?? (await normalWindowId()));
   if (target === undefined) {
     const window = await chrome.windows.create({ url, focused: false });
     return { openedTabId: window?.tabs?.[0]?.id, openedWindowId: window?.id as number };
   }
-  const tab = await chrome.tabs.create({ windowId: target, url, active });
+  const tab = await chrome.tabs.create({ windowId: target, url, active, index });
   return { openedTabId: tab.id, openedWindowId: tab.windowId };
 }
 
+/** Puts tabs in a tab group: the one they came from (joinGroupId) if it is still there, else a new one. */
 export async function groupArchiveTabs({
   groupTabIds,
   title,
   color,
+  joinGroupId,
 }: {
+  joinGroupId?: number;
   groupTabIds: number[];
   title: string;
   color: `${chrome.tabGroups.Color}`;
 }): Promise<{ success: true }> {
-  const { windowId } = await chrome.tabs.get(groupTabIds[0]);
-  const groupId = await chrome.tabs.group({
-    tabIds: groupTabIds as [number, ...number[]],
-    createProperties: { windowId },
-  });
+  const tabIds = groupTabIds as [number, ...number[]];
+  const { windowId } = await chrome.tabs.get(tabIds[0]);
+  const old = joinGroupId === undefined ? null : await chrome.tabGroups.get(joinGroupId).catch(() => null);
+  if (old && old.windowId === windowId && (old.title ?? "") === title) {
+    await chrome.tabs.group({ tabIds, groupId: old.id });
+    return { success: true };
+  }
+  const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
   await chrome.tabGroups.update(groupId, { title, color });
   return { success: true };
 }
