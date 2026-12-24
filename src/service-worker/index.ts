@@ -951,9 +951,10 @@ function startNavigationWait(tabId: number, requested: string): PendingNavigatio
   return navigation;
 }
 
+// The URL isn't compared: Chrome completes one without a scheme (localhost:3000).
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   const pending = pendingNavigationFor(details);
-  if (pending && sameUrl(details.url, pending.requested)) pending.started = true;
+  if (pending) pending.started = true;
 });
 
 chrome.webNavigation.onCommitted.addListener((details) => {

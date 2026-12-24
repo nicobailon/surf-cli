@@ -170,25 +170,30 @@ describe("EXECUTE_NAVIGATE's wait", () => {
     expect(state.result).toMatchObject({ success: true });
   });
 
-  it("ends at once when its URL redirects to a download, which Chrome reports as aborted", async () => {
-    const { chrome, dispatch, fire } = await loadDispatcher();
-    const url = "https://example.com/latest";
-    const started = Date.now();
-    const { state, promise } = navigate(dispatch, url);
-    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
-    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
-    fire.error({
-      tabId: 7,
-      frameId: 0,
-      url: "https://example.com/files/report.zip",
-      documentId: NO_DOCUMENT,
-      error: "net::ERR_ABORTED",
-      timeStamp: now(),
-    });
-    await promise;
-    expect(state.result).toMatchObject({ success: true });
-    expect(Date.now() - started).toBeLessThan(2000);
-  });
+  it.each([
+    ["redirects to one", "https://example.com/latest", "https://example.com/latest"],
+    ["has no scheme, which Chrome adds", "localhost:3000/latest", "http://localhost:3000/latest"],
+  ])(
+    "ends at once on a download, which Chrome reports as aborted, when its URL %s",
+    async (_, url, reported) => {
+      const { chrome, dispatch, fire } = await loadDispatcher();
+      const started = Date.now();
+      const { state, promise } = navigate(dispatch, url);
+      await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+      fire.before({ tabId: 7, frameId: 0, url: reported, timeStamp: now() });
+      fire.error({
+        tabId: 7,
+        frameId: 0,
+        url: new URL("/files/report.zip", reported).href,
+        documentId: NO_DOCUMENT,
+        error: "net::ERR_ABORTED",
+        timeStamp: now(),
+      });
+      await promise;
+      expect(state.result).toMatchObject({ success: true });
+      expect(Date.now() - started).toBeLessThan(2000);
+    },
+  );
 
   it("is not ended by the open page rewriting its own URL before the reload commits", async () => {
     const { chrome, dispatch, fire } = await loadDispatcher();
