@@ -55,6 +55,10 @@ type ChromeMock = {
   };
   webNavigation: {
     getAllFrames: ReturnType<typeof vi.fn>;
+    onBeforeNavigate: {
+      addListener: ReturnType<typeof vi.fn>;
+      removeListener: ReturnType<typeof vi.fn>;
+    };
     onCompleted: {
       addListener: ReturnType<typeof vi.fn>;
       removeListener: ReturnType<typeof vi.fn>;
@@ -197,6 +201,10 @@ export function createChromeMock(): ChromeMock {
     },
     webNavigation: {
       getAllFrames: vi.fn().mockResolvedValue([]),
+      onBeforeNavigate: {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      },
       onCompleted: {
         addListener: vi.fn(),
         removeListener: vi.fn(),
