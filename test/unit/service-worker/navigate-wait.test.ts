@@ -29,10 +29,12 @@ async function loadDispatcher() {
   await import("../../../src/service-worker/index");
   const dispatch = nativeState.initNativeMessaging.mock.calls[0][0] as Dispatch;
   const fire = {
+    before: listenersOf(chrome.webNavigation.onBeforeNavigate) as Listener,
     committed: listenersOf(chrome.webNavigation.onCommitted) as Listener,
     completed: listenersOf(chrome.webNavigation.onCompleted) as Listener,
     error: listenersOf(chrome.webNavigation.onErrorOccurred) as Listener,
     fragment: listenersOf(chrome.webNavigation.onReferenceFragmentUpdated) as Listener,
+    historyState: listenersOf(chrome.webNavigation.onHistoryStateUpdated) as Listener,
   };
   return { chrome, dispatch, fire };
 }
@@ -48,6 +50,10 @@ function navigate(dispatch: Dispatch, url: string) {
 }
 
 const now = () => Date.now() + 1;
+// Longer than the half second a navigation pauses after its load.
+const pastThePause = () => new Promise((resolve) => setTimeout(resolve, 700));
+// What Chrome sends as the documentId of a navigation that made no document.
+const NO_DOCUMENT = "0".repeat(32);
 
 describe("EXECUTE_NAVIGATE's wait", () => {
   beforeEach(() => {
@@ -89,7 +95,8 @@ describe("EXECUTE_NAVIGATE's wait", () => {
     const started = Date.now();
     const { state, promise } = navigate(dispatch, url);
     await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
-    // An empty-body 404: Chrome shows its error page and commits nothing webNavigation reports.
+    // An empty-body 404: Chrome shows its error page and commits nothing webNavigation reports. It ends
+    // the wait even with no start reported, as for a URL without a scheme.
     fire.error({
       tabId: 7,
       frameId: 0,
@@ -101,6 +108,104 @@ describe("EXECUTE_NAVIGATE's wait", () => {
     await promise;
     expect(state.result).toMatchObject({ success: true });
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("is not ended when it cancels a navigation still loading, whatever that one's URL", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const url = "https://books.toscrape.com/";
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+
+    // Chrome reports the cancelled navigations (a link just clicked, an earlier go to the same URL
+    // that timed out) before it reports the start of this one.
+    for (const cancelled of ["https://example.com/next", url]) {
+      fire.error({
+        tabId: 7,
+        frameId: 0,
+        url: cancelled,
+        documentId: NO_DOCUMENT,
+        error: "net::ERR_ABORTED",
+        timeStamp: now(),
+      });
+    }
+    await pastThePause();
+    expect(state.settled).toBe(false);
+
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.committed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    fire.completed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
+  });
+
+  it("is not ended when the page it leaves stops loading, only when its own page does", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const url = "https://books.toscrape.com/";
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    // The page the tab showed was still loading an image; Chrome stops it just before the commit.
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url: "https://example.com/gallery",
+      documentId: "old",
+      error: "net::ERR_ABORTED",
+      timeStamp: now(),
+    });
+    fire.committed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    await pastThePause();
+    expect(state.settled).toBe(false);
+
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url,
+      documentId: "new",
+      error: "net::ERR_ABORTED",
+      timeStamp: now(),
+    });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
+  });
+
+  it("ends at once when its URL redirects to a download, which Chrome reports as aborted", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const url = "https://example.com/latest";
+    const started = Date.now();
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url: "https://example.com/files/report.zip",
+      documentId: NO_DOCUMENT,
+      error: "net::ERR_ABORTED",
+      timeStamp: now(),
+    });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("is not ended by the open page rewriting its own URL before the reload commits", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const url = "https://app.example/dashboard";
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+
+    // replaceState with the unchanged URL, then one that drops the URL's #fragment.
+    fire.historyState({ tabId: 7, frameId: 0, url, documentId: "old", timeStamp: now() });
+    fire.fragment({ tabId: 7, frameId: 0, url, documentId: "old", timeStamp: now() });
+    await pastThePause();
+    expect(state.settled).toBe(false);
+
+    fire.committed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    fire.completed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
   });
 
   it("is not ended by the previous load of the same URL, only by the load it committed", async () => {

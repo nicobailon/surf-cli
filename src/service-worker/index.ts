@@ -912,6 +912,8 @@ async function captureFullPage(tabId: number, maxHeight: number): Promise<{ base
 interface PendingNavigation {
   startedAt: number;
   requested: string;
+  /** Chrome has reported its start, which comes after the error of any navigation it cancelled. */
+  started?: boolean;
   committed?: { documentId?: string };
   finish: (error?: Error) => void;
 }
@@ -949,6 +951,11 @@ function startNavigationWait(tabId: number, requested: string): PendingNavigatio
   return navigation;
 }
 
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  const pending = pendingNavigationFor(details);
+  if (pending && sameUrl(details.url, pending.requested)) pending.started = true;
+});
+
 chrome.webNavigation.onCommitted.addListener((details) => {
   // A detach can leave the tab on a page Chrome won't let the debugger attach to (chrome://), so the
   // resume before the next command fails. Try again once the tab commits a web page.
@@ -979,18 +986,28 @@ chrome.webNavigation.onCompleted.addListener((details) => {
   }
 });
 
-// Chrome's own error page (a failed load, or an error status with an empty body) reports here.
+// Chrome's own error page (a failed load, or an error status with an empty body) reports here, and so
+// does a download or an empty answer (204), as net::ERR_ABORTED. An abort can also be another load's: of
+// a navigation this one cancelled, reported before this one starts, or of the page it leaves, still
+// loading until the commit. That one names the page's document; a navigation that made none has an
+// all-zero ID. The URL can't tell them apart: after a redirect it is the last one.
 chrome.webNavigation.onErrorOccurred.addListener((details) => {
-  pendingNavigationFor(details)?.finish();
+  const pending = pendingNavigationFor(details);
+  if (!pending) return;
+  const { error, documentId } = details;
+  const leftPage = /[^0]/.test(documentId ?? "") && documentId !== pending.committed?.documentId;
+  if (error === "net::ERR_ABORTED" && (!pending.started || leftPage)) return;
+  pending.finish();
 });
 
 // The page's own URL with its fragment, or another fragment, loads no new document: Chrome reports
-// it before any commit. The page's own pushState or replaceState doesn't count: to another URL, or
+// it before any commit. A URL without a fragment always loads one, so there the event is the open
+// page's own replaceState. Nor does a pushState or replaceState count that goes to another URL, or comes
 // after this navigation committed (a router replacing its state with the same URL as it starts).
 const sameUrl = (a: string, b: string) => (URL.canParse(a) && URL.canParse(b) ? new URL(a).href === new URL(b).href : a === b);
 const finishInPage = (details: { tabId: number; frameId: number; timeStamp: number; url: string }) => {
   const pending = pendingNavigationFor(details);
-  if (pending && !pending.committed && sameUrl(details.url, pending.requested)) pending.finish();
+  if (pending?.requested.includes("#") && !pending.committed && sameUrl(details.url, pending.requested)) pending.finish();
 };
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(finishInPage);
 chrome.webNavigation.onHistoryStateUpdated.addListener(finishInPage);
