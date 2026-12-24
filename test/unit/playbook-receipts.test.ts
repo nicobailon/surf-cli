@@ -119,6 +119,26 @@ describe("playbook write receipts", () => {
     ).toBe("attempt-one");
   });
 
+  it("keys scalar inputs by their text form, so numeric and textual values share a receipt", () => {
+    const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
+    roots.push(path.dirname(root));
+    const { validateOp } = require("../../native/playbooks.cjs");
+    const op = validateOp(
+      { id: "order", args: { item: {} }, request: { method: "POST", url: "https://a.test/post" } },
+      {},
+    );
+    const key = (item: unknown) =>
+      receipts.semanticClaimKey({ playbookId: "shop", op, args: { item }, root });
+    expect(key(2101)).toBe(key("2101"));
+    expect(key("0012")).not.toBe(key("12"));
+
+    const first = receipts.reserveReceipt({ playbookId: "shop", op, args: { item: 2101 }, root });
+    receipts.updateReceipt(first, "verified", {}, root);
+    expect(() =>
+      receipts.reserveReceipt({ playbookId: "shop", op, args: { item: "2101" }, root }),
+    ).toThrow(/write blocked by verified receipt/);
+  });
+
   it("the default guard: same op and inputs blocked 5 minutes after a send, an unknown outcome until --repeat", () => {
     const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
     roots.push(path.dirname(root));

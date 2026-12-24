@@ -80,7 +80,7 @@ function nameInputs({ request, samples = {}, typed = [], template, secrets = [] 
   const add = (wanted, value, { unique = true } = {}) => {
     let name = wanted;
     for (let n = 2; unique && args[name]; n++) name = `${wanted}_${n}`;
-    const number = /^\d+$/.test(String(value)) ? Number(value) : value;
+    const number = /^-?\d+(?:\.\d+)?$/.test(String(value)) && String(Number(value)) === String(value) ? Number(value) : value;
     args[name] = isPaging(name) ? { default: number, example: number } : { required: true, example: value };
     if (value !== "" && !owners.has(String(value))) owners.set(String(value), name);
     return `{{${name}}}`;

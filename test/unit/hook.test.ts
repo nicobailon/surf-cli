@@ -234,6 +234,14 @@ describe("op-inputs", () => {
     ]);
   });
 
+  it("keeps leading zeros in a captured paging input", () => {
+    const named = nameInputs({
+      request: { url: "https://a.example/s", query: { from: "0012" } },
+    });
+    expect(named.request.query).toEqual({ from: "{{from}}" });
+    expect(named.args).toEqual({ from: { default: "0012", example: "0012" } });
+  });
+
   it("puts a sample only where the hook URL wrote {{name}} when the pick is that URL", () => {
     const named = nameInputs({
       request: { url: "https://a.example/list", query: { page: "2", size: "2" } },

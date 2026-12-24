@@ -34,7 +34,8 @@ function semanticClaimKey({ playbookId, op, args, root = getPrivateStateRoot() }
   // Without a key (the default guard), every input is the key.
   for (const name of op.safety.key ?? Object.keys(args).sort()) {
     if (args[name] === undefined && op.safety.key) throw new Error(`semantic safety argument is missing: ${name}`);
-    semantic[name] = args[name];
+    const value = args[name];
+    semantic[name] = value === undefined || (value !== null && typeof value === "object") ? value : String(value);
   }
   const message = JSON.stringify({ playbook: playbookId, op: op.id, semantic });
   return crypto.createHmac("sha256", loadSalt(root)).update(message).digest("hex");
