@@ -70,4 +70,33 @@ describe("actions that open a native JS dialog", () => {
       nativeDialog: { type: "prompt", message: "Name?", defaultPrompt: "Ada" },
     });
   });
+
+  it("reports a dialog that blocks the settle reply after the click", async () => {
+    const { chrome, dispatch, openDialog } = await loadDispatcher();
+    const end = vi.fn(never);
+    chrome.tabs.sendMessage.mockImplementation(async (_tab: number, msg: { type: string }) => {
+      if (msg.type === "BEGIN_PAGE_CHANGES") {
+        return { ok: true };
+      }
+      if (msg.type === "END_PAGE_CHANGES") {
+        return end();
+      }
+      return { success: true };
+    });
+    chrome.debugger.sendCommand.mockResolvedValue({});
+    const result = dispatch({
+      type: "EXECUTE_CLICK",
+      tabId: 5,
+      x: 10,
+      y: 20,
+      pageChanges: { settleMs: 30000 },
+    });
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    openDialog(5, { type: "prompt", message: "Name?", defaultPrompt: "Ada" });
+    await expect(result).resolves.toMatchObject({
+      success: true,
+      nativeDialog: { type: "prompt", message: "Name?", defaultPrompt: "Ada" },
+    });
+    expect(end).toHaveBeenCalledOnce();
+  });
 });

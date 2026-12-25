@@ -4851,17 +4851,25 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
     release();
     throw error;
   }
-  if (result?.error || cdp.getDialogInfo(tabId)) {
+  const pending = cdp.getDialogInfo(tabId);
+  if (result?.error || pending) {
     release();
-    return result;
+    return pending && !result?.error ? { ...result, nativeDialog: dialogReport(pending) } : result;
   }
   // The settle wait, like the page's, counts from the end of the action.
   const endedAt = Date.now();
   const remainingMs = () => Math.max(0, endedAt + capMs - Date.now());
+  // A delayed dialog can pause the content script after the action has already answered.
+  let unsubscribe = () => {};
+  const opened = new Promise<PendingDialog>((resolve) => { unsubscribe = cdp.onDialogOpening(tabId, resolve); });
   const end = await answerWithin(
-    send({ type: "END_PAGE_CHANGES", token, capMs }),
+    Promise.race([
+      send({ type: "END_PAGE_CHANGES", token, capMs }),
+      opened.then((dialog) => ({ nativeDialog: dialogReport(dialog) })),
+    ]),
     remainingMs() + PAGE_CHANGES_END_GRACE_MS,
-  );
+  ).finally(unsubscribe);
+  if (end?.nativeDialog) return { ...result, nativeDialog: end.nativeDialog };
   if (end === TIMED_OUT) return result;
   if (end !== FAILED && end?.error !== "unknown_token") return end?.settle ? { ...result, pageChanges: end } : result;
 
@@ -4892,6 +4900,10 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
   }
 }
 
+function dialogReport({ type, message, defaultPrompt }: PendingDialog) {
+  return { type, message, ...(type === "prompt" ? { defaultPrompt } : {}) };
+}
+
 // A native alert/confirm/prompt blocks the page, so the action that opened it (a CDP input
 // event, a content-script click, a script) gets no answer until the dialog closes. Answer as
 // soon as one opens so the caller can handle it with dialog.accept or dialog.dismiss; the
@@ -4908,8 +4920,7 @@ async function returnOnNativeDialog(tabId: number, attachFirst: boolean, run: ()
       opened.then((dialog) => ({ dialog })),
     ]);
     if ("result" in outcome) return outcome.result;
-    const { type, message, defaultPrompt } = outcome.dialog;
-    return { success: true, nativeDialog: { type, message, ...(type === "prompt" ? { defaultPrompt } : {}) } };
+    return { success: true, nativeDialog: dialogReport(outcome.dialog) };
   } finally {
     unsubscribe();
   }
