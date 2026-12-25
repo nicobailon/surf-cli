@@ -177,4 +177,37 @@ describe("playbook write receipts", () => {
     expect(send({ name: "Dee" }, later + 5 * 60_000)).toBeTruthy();
     expect(fs.readFileSync(after.path, "utf8")).not.toContain("Ada");
   });
+
+  it("a --repeat run that sent nothing leaves the block of the send before it", () => {
+    const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
+    roots.push(path.dirname(root));
+    const { validateOp } = require("../../native/playbooks.cjs");
+    const op = validateOp(
+      { id: "order", args: { name: {} }, request: { method: "POST", url: "https://a.test/post" } },
+      {},
+    );
+    const send = (name: string, now: number, extra = {}) =>
+      receipts.reserveReceipt({ playbookId: "shop", op, args: { name }, now, root, ...extra });
+    const failBeforeSending = (name: string, now: number) =>
+      receipts.updateReceipt(send(name, now, { repeat: true }), "not_dispatched", {}, root);
+    const t0 = Date.parse("2026-11-18T10:00:00Z");
+
+    const sent = send("Ada", t0);
+    receipts.updateReceipt(sent, "verified", {}, root);
+    failBeforeSending("Ada", t0 + 60_000);
+    failBeforeSending("Ada", t0 + 90_000);
+    expect(() => send("Ada", t0 + 120_000)).toThrow(
+      `write blocked by verified receipt ${sent.attemptId}: the same op and inputs were sent 2 min ago`,
+    );
+    // The window counts from the send, not from the run that sent nothing.
+    expect(send("Ada", t0 + 5 * 60_000)).toBeTruthy();
+
+    const unknown = send("Bob", t0);
+    receipts.updateReceipt(unknown, "indeterminate", { error: "tab closed" }, root);
+    failBeforeSending("Bob", t0 + 60_000);
+    expect(() => send("Bob", t0 + 60 * 60_000)).toThrow(
+      `write blocked by indeterminate receipt ${unknown.attemptId}`,
+    );
+    expect(send("Bob", t0 + 60 * 60_000, { repeat: true })).toBeTruthy();
+  });
 });

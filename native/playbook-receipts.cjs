@@ -65,7 +65,8 @@ function reserveReceipt({ playbookId, op, args, repeat = false, retryAttempt, ov
   }
   if (!created) {
     const existing = attemptFiles(claimDir);
-    const latest = existing.at(-1);
+    // An attempt that sent nothing doesn't lift the block of a send before it.
+    const latest = existing.findLast((attempt) => attempt.status !== "not_dispatched") ?? existing.at(-1);
     if (!latest) {
       throw new Error("write blocked by an unresolved semantic claim created before an attempt receipt was durable");
     }
@@ -79,7 +80,7 @@ function reserveReceipt({ playbookId, op, args, repeat = false, retryAttempt, ov
       return { claimKey, claimDir, attemptId: retryAttempt, path: path.join(claimDir, `${retryAttempt}.json`), receipt: retry };
     }
     // --repeat passes any state. A window op may send again once its window has passed after a
-    // send, or when the last attempt sent nothing; an unknown outcome blocks until --repeat.
+    // send, or when no attempt sent anything; an unknown outcome blocks until --repeat.
     const ageMs = Math.max(0, now - Date.parse(latest.createdAt));
     const windowMs = op.safety.windowMs ?? 30000;
     const windowed = op.safety.duplicate === "repeatable-window";
