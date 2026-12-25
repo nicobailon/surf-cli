@@ -339,6 +339,11 @@ export class CDPController {
       // Attached, but Chrome refuses its commands (send has let go of the tab): the attach failed.
       if ((e as CDPControllerError).code === "restricted_target") throw e;
     }
+    // Cancel can detach this session while Page.enable is in flight. Don't send another
+    // command through ensureAttached: that would consume the pending detach notice.
+    if (this.targets.get(tabId) !== target) {
+      throw new CDPControllerError("debugger_detached", `Debugger detached from tab ${tabId} during attach`, { tabId });
+    }
     await this.resumeInterruptedCapture(tabId);
   }
 
@@ -349,21 +354,27 @@ export class CDPController {
    * that needs the debugger reports the detach.
    */
   async resumeNetworkCapture(tabId: number): Promise<void> {
-    if (!this.interruptedCapture.has(tabId) || this.targets.has(tabId)) return;
+    if (!this.interruptedCapture.has(tabId) || this.detachReasons.get(tabId) === "canceled_by_user") return;
     if (this.networkInterruptions.get(tabId)?.at(-1)?.reason === "canceled_by_user") return;
     try {
-      await this.attach(tabId);
+      if (this.targets.has(tabId)) await this.resumeInterruptedCapture(tabId);
+      else await this.attach(tabId);
     } catch {}
   }
 
   private async resumeInterruptedCapture(tabId: number): Promise<void> {
     const capture = this.interruptedCapture.get(tabId);
-    if (!capture) return;
-    this.interruptedCapture.delete(tabId);
-    this.networkCapture.set(tabId, capture);
+    const target = this.targets.get(tabId);
+    if (!capture || !target) return;
     try {
       await this.send(tabId, "Network.enable", { maxPostDataSize: 65536 });
-    } catch (e) {}
+    } catch {
+      return;
+    }
+    // A detach or a stop during Network.enable supersedes this attempt.
+    if (this.targets.get(tabId) !== target || this.interruptedCapture.get(tabId) !== capture) return;
+    this.interruptedCapture.delete(tabId);
+    this.networkCapture.set(tabId, capture);
     const interruption = this.networkInterruptions.get(tabId)?.at(-1);
     if (interruption && interruption.resumedAt === undefined) interruption.resumedAt = Date.now();
   }

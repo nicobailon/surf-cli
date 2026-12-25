@@ -1354,6 +1354,55 @@ describe("CDPController", () => {
       expect(controller.getNetworkCaptureStatus(tabId).interruptions).toEqual([]);
     });
 
+    it("keeps the Cancel notice when the debugger detaches during Page.enable on resume", async () => {
+      const detach = mockChrome.debugger.onDetach.addListener.mock.calls.at(-1)?.[0];
+      detach({ tabId }, "target_closed");
+      mockChrome.debugger.attach.mockClear();
+      mockChrome.debugger.sendCommand.mockClear().mockImplementationOnce(async () => {
+        detach({ tabId }, "canceled_by_user");
+        throw new Error("Debugger is not attached");
+      });
+
+      await controller.resumeNetworkCapture(tabId);
+      expect(controller.getNetworkCaptureStatus(tabId).active).toBe(false);
+      expect(controller.getNetworkCaptureStatus(tabId).interruptions[0].resumedAt).toBeUndefined();
+      await controller.resumeNetworkCapture(tabId);
+      expect(mockChrome.debugger.attach).toHaveBeenCalledTimes(1);
+      expect(mockChrome.debugger.sendCommand).toHaveBeenCalledTimes(1);
+      await expect(controller.sendCommand(tabId, "Runtime.evaluate")).rejects.toMatchObject({
+        code: "debugger_detached",
+        details: { reason: "canceled_by_user" },
+      });
+    });
+
+    it("ignores a late Network.enable reply after Cancel", async () => {
+      const detach = mockChrome.debugger.onDetach.addListener.mock.calls.at(-1)?.[0];
+      detach({ tabId }, "target_closed");
+      mockChrome.debugger.sendCommand.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+        detach({ tabId }, "canceled_by_user");
+        return {};
+      });
+
+      await controller.resumeNetworkCapture(tabId);
+      expect(controller.getNetworkCaptureStatus(tabId).active).toBe(false);
+      expect(controller.getNetworkCaptureStatus(tabId).interruptions[0].resumedAt).toBeUndefined();
+      expect(controller.isAttached(tabId)).toBe(false);
+    });
+
+    it("only marks interrupted capture resumed once Network.enable succeeds", async () => {
+      mockChrome.debugger.onDetach.addListener.mock.calls.at(-1)?.[0]({ tabId }, "target_closed");
+      mockChrome.debugger.sendCommand
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("Network is unavailable"));
+
+      await controller.resumeNetworkCapture(tabId);
+      expect(controller.getNetworkCaptureStatus(tabId).active).toBe(false);
+      expect(controller.getNetworkCaptureStatus(tabId).interruptions[0].resumedAt).toBeUndefined();
+      await controller.resumeNetworkCapture(tabId);
+      expect(controller.getNetworkCaptureStatus(tabId).active).toBe(true);
+      expect(controller.getNetworkCaptureStatus(tabId).interruptions[0].resumedAt).toBeDefined();
+    });
+
     it("reports why Chrome won't let the debugger back on after it closed the target", async () => {
       // Another extension's frame appeared in the page: Chrome detaches, then refuses the attach.
       mockChrome.debugger.onDetach.addListener.mock.calls.at(-1)?.[0]({ tabId }, "target_closed");
