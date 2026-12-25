@@ -83,7 +83,8 @@ function inferJson(value) {
 // --- HTML lists
 
 const holdsKey = (el) => (el.name === "a" && el.attribs.href) || idOf(el) || Object.keys(el.attribs).some((name) => /^data-.*id$/.test(name)) || selectAll(el, "a[href]").length > 0;
-const richness = (el) => Math.min(12, findAll((node) => ownText(node) !== "", [el]).length);
+// Script and style text should not make a wrapper richer than its record.
+const richness = (el) => Math.min(12, findAll((node) => node.type === "tag" && ownText(node) !== "", [el]).length);
 
 function keyOf(el) {
   const classes = classesOf(el).sort();
@@ -102,18 +103,51 @@ function groupSelector(doc, els, key) {
 
 function bestGroup(doc) {
   const groups = new Map();
-  for (const el of findAll((node) => !SKIP_TAGS.has(node.name), doc.children)) {
-    if ([...ancestors(el)].some((above) => above.name === "head")) continue;
-    const key = keyOf(el);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(el);
+  // Only the innermost occurrence of a key on a path can be a list item. Track the
+  // nearest one as we enter and leave elements, without walking back up for each key.
+  const active = new Map();
+  const wrappers = new Set();
+  const stack = [{ el: doc }];
+  while (stack.length) {
+    const { el, key, previous } = stack.pop();
+    if (key) {
+      if (previous) active.set(key, previous);
+      else active.delete(key);
+      continue;
+    }
+    if (el.name === "head") continue;
+    if (el.type === "tag" && !SKIP_TAGS.has(el.name)) {
+      const itemKey = keyOf(el);
+      const above = active.get(itemKey);
+      if (above) wrappers.add(above);
+      active.set(itemKey, el);
+      stack.push({ key: itemKey, previous: above });
+      if (!groups.has(itemKey)) groups.set(itemKey, []);
+      groups.get(itemKey).push(el);
+    }
+    const children = elementChildren(el);
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ el: children[i] });
   }
   let best;
-  for (const [key, els] of groups) {
+  for (const [key, group] of groups) {
+    const els = group.filter((el) => !wrappers.has(el));
     if (els.length < MIN_ITEMS || !els.every(holdsKey)) continue;
     const sampled = els.slice(0, 20);
     const score = (els.length * sampled.reduce((sum, el) => sum + richness(el), 0)) / sampled.length;
-    if (!best || score > best.score || (score === best.score && depthOf(els[0]) > depthOf(best.els[0]))) best = { key, els, score };
+    if (best && (score < best.score || (score === best.score && depthOf(els[0]) <= depthOf(best.els[0])))) continue;
+    // A key shared with an excluded wrapper no longer selects exactly these items.
+    // Try their parent as a qualifier, or leave the next selectable group in contention.
+    let records;
+    if (els.length !== group.length) {
+      // A classless key already includes the immediate parent.
+      const parent = classesOf(els[0]).length ? els[0].parent : els[0].parent?.parent;
+      if (parent?.type !== "tag" || !NAME.test(parent.name)) continue;
+      const selector = `${parent.name} > ${key}`;
+      const found = selectAll(doc, selector);
+      if (found.length !== els.length || !els.every((el, i) => el === found[i])) continue;
+      records = selector;
+    }
+    best = { key, els, score, records };
   }
   return best;
 }
@@ -121,7 +155,9 @@ function bestGroup(doc) {
 // The wrapper an item sits in when it adds no text (dd around div.meta).
 function outermost(el) {
   let node = el;
-  while (node.parent?.type === "tag" && textOf(node.parent) === textOf(el) && elementChildren(node.parent).length === 1) node = node.parent;
+  // Check only siblings: walking the item's subtree again at every level is quadratic.
+  while (node.parent?.type === "tag" && node.parent.children.every((child) =>
+    child === node || (child.type !== "tag" && !textOf(child)))) node = node.parent;
   return node;
 }
 
@@ -249,7 +285,7 @@ function listExtract(doc, group, baseUrl) {
     const fields = { ...head, ...body, ...Object.fromEntries(Object.entries(head).filter(([name]) => name === "url" || name === "id")) };
     return Object.keys(fields).length ? { extract: { records, fields }, count: pairs.heads.length } : undefined;
   }
-  const records = groupSelector(doc, group.els, group.key);
+  const records = group.records || groupSelector(doc, group.els, group.key);
   if (!records) return undefined;
   const fields = itemFields(group.els, { check: mostRead(group.els) });
   return Object.keys(fields).length ? { extract: { records, fields }, count: group.els.length } : undefined;
