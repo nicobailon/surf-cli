@@ -464,6 +464,56 @@ describe("op-infer", () => {
     );
   });
 
+  it("selects only the innermost comments when a parent shares their class", () => {
+    const comment = (i: number) =>
+      `<article class="comment"><h2><a href="/${i}">By ${i}</a></h2><p class="text">Text ${i}</p></article>`;
+    const found = infer(
+      `<body><h1>Thread</h1><article class="comment"><a href="/parent">Parent</a>${[1, 2, 3].map(comment).join("")}</article></body>`,
+      "https://example.test/",
+    );
+    expect(found.count).toBe(3);
+    expect(found.read.map((row: { url: string }) => row.url)).toEqual(
+      [1, 2, 3].map((i) => `https://example.test/${i}`),
+    );
+  });
+
+  it("falls back to a selectable group if the same selector still matches the wrapper", () => {
+    const replies = [1, 2, 3]
+      .map(
+        (i) =>
+          `<article class="comment"><h2><a href="/${i}">By ${i}</a></h2><p>Text ${i}</p></article>`,
+      )
+      .join("");
+    const found = infer(
+      `<body><h1>Thread</h1><article><article class="comment">${replies}</article></article></body>`,
+      "https://example.test/",
+    );
+    expect(found.count).toBe(3);
+    expect(found.read.map((row: { url: string }) => row.url)).toEqual(
+      [1, 2, 3].map((i) => `https://example.test/${i}`),
+    );
+  });
+
+  it.each([
+    ["script", true],
+    ["style", true],
+    ["script", false],
+    ["style", false],
+  ] as const)("keeps product URLs beside %s text (distinct wrappers: %s)", (tag, distinct) => {
+    const list = [1, 2, 3]
+      .map(
+        (i) =>
+          `<h2><a href="/category/${i}">Category ${i}</a></h2>
+       <div${distinct ? ` class="section-${i}"` : ""}><article class="product"><h3><a href="/item/${i}">Item ${i}</a></h3>
+       <span class="price">$${i}</span></article><${tag}>/* data */</${tag}></div>`,
+      )
+      .join("");
+    const found = infer(`<body>${list}</body>`, "https://store.test/");
+    expect(found.read.map((row: { url: string }) => row.url)).toEqual(
+      [1, 2, 3].map((i) => `https://store.test/item/${i}`),
+    );
+  });
+
   it("reads a book listing: the repeated item with a link, its title attribute and classed fields", () => {
     const found = infer(booksList, "https://books.toscrape.com/catalogue/page-1.html");
     expect(found.extract).toEqual({

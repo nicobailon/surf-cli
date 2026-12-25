@@ -83,7 +83,8 @@ function inferJson(value) {
 // --- HTML lists
 
 const holdsKey = (el) => (el.name === "a" && el.attribs.href) || idOf(el) || Object.keys(el.attribs).some((name) => /^data-.*id$/.test(name)) || selectAll(el, "a[href]").length > 0;
-const richness = (el) => Math.min(12, findAll((node) => ownText(node) !== "", [el]).length);
+// Script and style text should not make a wrapper richer than its record.
+const richness = (el) => Math.min(12, findAll((node) => node.type === "tag" && ownText(node) !== "", [el]).length);
 
 function keyOf(el) {
   const classes = classesOf(el).sort();
@@ -133,7 +134,20 @@ function bestGroup(doc) {
     if (els.length < MIN_ITEMS || !els.every(holdsKey)) continue;
     const sampled = els.slice(0, 20);
     const score = (els.length * sampled.reduce((sum, el) => sum + richness(el), 0)) / sampled.length;
-    if (!best || score > best.score || (score === best.score && depthOf(els[0]) > depthOf(best.els[0]))) best = { key, els, score };
+    if (best && (score < best.score || (score === best.score && depthOf(els[0]) <= depthOf(best.els[0])))) continue;
+    // A key shared with an excluded wrapper no longer selects exactly these items.
+    // Try their parent as a qualifier, or leave the next selectable group in contention.
+    let records;
+    if (els.length !== group.length) {
+      // A classless key already includes the immediate parent.
+      const parent = classesOf(els[0]).length ? els[0].parent : els[0].parent?.parent;
+      if (parent?.type !== "tag" || !NAME.test(parent.name)) continue;
+      const selector = `${parent.name} > ${key}`;
+      const found = selectAll(doc, selector);
+      if (found.length !== els.length || !els.every((el, i) => el === found[i])) continue;
+      records = selector;
+    }
+    best = { key, els, score, records };
   }
   return best;
 }
@@ -141,7 +155,9 @@ function bestGroup(doc) {
 // The wrapper an item sits in when it adds no text (dd around div.meta).
 function outermost(el) {
   let node = el;
-  while (node.parent?.type === "tag" && elementChildren(node.parent).length === 1 && !ownText(node.parent)) node = node.parent;
+  // Check only siblings: walking the item's subtree again at every level is quadratic.
+  while (node.parent?.type === "tag" && node.parent.children.every((child) =>
+    child === node || (child.type !== "tag" && !textOf(child)))) node = node.parent;
   return node;
 }
 
@@ -269,7 +285,7 @@ function listExtract(doc, group, baseUrl) {
     const fields = { ...head, ...body, ...Object.fromEntries(Object.entries(head).filter(([name]) => name === "url" || name === "id")) };
     return Object.keys(fields).length ? { extract: { records, fields }, count: pairs.heads.length } : undefined;
   }
-  const records = groupSelector(doc, group.els, group.key);
+  const records = group.records || groupSelector(doc, group.els, group.key);
   if (!records) return undefined;
   const fields = itemFields(group.els, { check: mostRead(group.els) });
   return Object.keys(fields).length ? { extract: { records, fields }, count: group.els.length } : undefined;
