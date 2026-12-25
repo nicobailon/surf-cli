@@ -455,6 +455,92 @@ describe("accessibility tree", () => {
     expect(readRef("Cancel")).toBe(reported.ref);
   });
 
+  it("uses assigned text instead of slot fallback in headings and buttons", async () => {
+    const body = document.body as unknown as FakeElement;
+    const label = text("Start");
+    const host = element("x-title");
+    const heading = element("div", { role: "heading" });
+    const slot = Object.assign(element("slot"), { assignedNodes: () => [label] });
+    heading.append(slot);
+    host.append(label);
+    Object.assign(host, { shadowRoot: { childNodes: [heading] } });
+    const button = element("button");
+    const buttonSlot = Object.assign(element("slot"), { assignedNodes: () => [text("Save")] });
+    buttonSlot.append(text("Fallback"));
+    button.append(buttonSlot);
+    body.append(host, button);
+    beginPageChanges();
+    label.textContent = "Finish";
+    buttonSlot.assignedNodes = () => [text("Submit")];
+    const { result } = await endPageChanges();
+    const summary = sendMessage({
+      type: "GENERATE_ACCESSIBILITY_TREE",
+      options: { summary: true },
+    });
+    expect(summary.headings).toEqual([{ level: 2, name: "Finish" }]);
+    expect(result.changes).toContainEqual(expect.objectContaining({ name: "Submit" }));
+  });
+
+  it("keeps a field inside a light DOM slot with no assigned nodes", async () => {
+    const slot = Object.assign(element("slot"), { assignedNodes: () => [] });
+    const field = new FakeInputElement("input");
+    field.setAttribute("aria-label", "Name");
+    slot.append(field);
+    (document.body as unknown as FakeElement).append(slot);
+    beginPageChanges();
+    field.value = "Ada";
+    const { result } = await endPageChanges();
+    expect(result.changes).toContainEqual(expect.objectContaining({ name: "Name", to: "Ada" }));
+  });
+
+  it("reports shadow field changes once, with local labels and redaction", async () => {
+    const host = element("spl-input");
+    const label = element("label");
+    label.append(text("First name"));
+    const field = new FakeInputElement("input");
+    field.setAttribute("id", "first-name");
+    const secret = new FakeInputElement("input");
+    secret.setAttribute("type", "password");
+    secret.setAttribute("aria-label", "Secret");
+    const slot = Object.assign(element("slot"), { assignedNodes: () => [secret] });
+    const unused = new FakeInputElement("input");
+    host.append(secret, unused);
+    const root = { childNodes: [label, field, slot], querySelector: () => label };
+    Object.assign(host, { shadowRoot: root });
+    Object.assign(field, { getRootNode: () => root });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    try {
+      (document.body as unknown as FakeElement).append(host);
+      beginPageChanges();
+      field.value = "Ada";
+      secret.value = "password-sentinel";
+      unused.value = "not rendered";
+      const { result } = await endPageChanges();
+      expect(result.changes).toEqual([
+        {
+          kind: "changed",
+          ref: expect.any(String),
+          role: "textbox",
+          name: "First name",
+          property: "value",
+          from: "",
+          to: "Ada",
+        },
+        {
+          kind: "changed",
+          ref: expect.any(String),
+          role: "textbox",
+          name: "Secret",
+          property: "value",
+          redacted: true,
+        },
+      ]);
+      expect(JSON.stringify(result)).not.toContain("password-sentinel");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("redacts sensitive field value changes and reports ordinary values", async () => {
     const password = new FakeInputElement("input");
     password.setAttribute("type", "password");
