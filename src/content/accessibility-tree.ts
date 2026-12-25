@@ -101,6 +101,15 @@ function semanticStateEvidence(candidate: {
 // Accessible labels are deliberately rebuilt here rather than copied from the
 // ordinary read tree: the latter preserves legacy behavior that can use an
 // input's current value as its name.
+// A slot outside a shadow tree has no assigned nodes but still renders its children.
+function renderedChildNodes(element: Element): NodeListOf<ChildNode> | Node[] {
+  if (element.tagName === "SLOT") {
+    const assigned = (element as HTMLSlotElement).assignedNodes({ flatten: true });
+    if (assigned.length) return assigned;
+  }
+  return (element.shadowRoot ?? element).childNodes;
+}
+
 function getValueFreeSemanticName(element: Element): string {
   const labelledBy = element.getAttribute("aria-labelledby");
   if (labelledBy) {
@@ -120,7 +129,7 @@ function getValueFreeSemanticName(element: Element): string {
   }
   const tag = element.tagName.toLowerCase();
   if (["button", "a", "summary"].includes(tag)) {
-    const text = boundedText(element.textContent, 160);
+    const text = valueFreeChildText(element, 160);
     if (text) return text;
     if (tag === "a") {
       const image = element.querySelector("img");
@@ -173,10 +182,17 @@ function collectValueFreeText(root: Element, maxLength: number): string {
     if (!(node instanceof Element) || isSemanticControl(node)) return;
     const tag = node.tagName.toLowerCase();
     if (["script", "style", "noscript", "template"].includes(tag)) return;
-    for (const child of Array.from(node.childNodes)) visit(child);
+    for (const child of Array.from(renderedChildNodes(node))) visit(child);
   };
   visit(root);
   return boundedText(parts.join(" "), maxLength);
+}
+
+// A control can be named by its children, but never by the values of nested controls.
+function valueFreeChildText(element: Element, limit: number): string {
+  const parts = Array.from(renderedChildNodes(element), (child) =>
+    child instanceof Element ? collectValueFreeText(child, limit) : boundedText(child.textContent, limit));
+  return boundedText(parts.join(" "), limit);
 }
 
 function semanticNearbyContext(element: Element, name: string): string {
@@ -1891,10 +1907,7 @@ function pageNodeName(element: Element, role: string): string {
     return boundedText(element.getAttribute("value"), 80);
   }
   if (PAGE_NAME_FROM_CONTENT_ROLES.has(role)) {
-    // collectValueFreeText skips control roots, so read the children of the element itself.
-    const text = Array.from(element.childNodes).map((child) =>
-      child instanceof Element ? collectValueFreeText(child, 80) : boundedText(child.textContent, 80));
-    const content = boundedText(text.join(" "), 80);
+    const content = valueFreeChildText(element, 80);
     if (content) return content;
   }
   if (role === "dialog" || role === "alertdialog") {
@@ -1970,11 +1983,7 @@ function capturePageSnapshot(): { snapshot: PageSnapshot; elements: Element[] } 
         childRegion = null;
       }
     }
-    // Follow the rendered tree once: light children of a shadow host appear through slots.
-    const children = element.tagName === "SLOT"
-      ? (element as HTMLSlotElement).assignedNodes({ flatten: true })
-      : (element.shadowRoot ?? element).childNodes;
-    for (const child of Array.from(children)) {
+    for (const child of Array.from(renderedChildNodes(element))) {
       if (child instanceof Element) {
         visit(child, childContainer, childRegion);
       } else if (child.nodeType === Node.TEXT_NODE && shown && childRegion !== null) {
