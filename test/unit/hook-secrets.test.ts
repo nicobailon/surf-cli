@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 // Secrets in a request body surf keeps as a string (text/plain, no type, multipart, XML…) stay out
 // of the saved op: form or JSON text is read as such (A), a secret-named field's value becomes
@@ -495,15 +495,29 @@ describe("review round: names, truncation, XML, a resend, the picked line", () =
     expect(secretLeft("<password><![CDATA[{{password}}]]></password>")).toBeUndefined();
   });
 
-  it("says a refused write was already sent, and counts that send", async () => {
+  it("says a refused write was already sent, and counts that send", async ({ onTestFinished }) => {
     const { receiptRoot } = require("../../native/playbook-receipts.cjs");
-    const claims = () => (fs.existsSync(receiptRoot()) ? fs.readdirSync(receiptRoot()).length : 0);
-    const before = claims();
+    const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "surf-refused-write-"));
+    vi.stubEnv("SURF_STATE_DIR", root);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
     const result = await hook(post(`<login><password>${pw}</password></login>`, "application/xml"));
     expect(result.error).toBe(
       'the request body keeps a literal value under "password", a secret-looking key surf could not make an input, so nothing was saved; check the body, then add --keep-body to save it as it is; the request was already sent once, so a rerun with --keep-body sends it again',
     );
-    expect(claims()).toBe(before + 1);
+    // The first write also creates .salt. Count only attempts, not entries in the root.
+    const attempts = fs
+      .readdirSync(receiptRoot(), { recursive: true })
+      .filter((file: string) => file.endsWith(".json"));
+    expect(attempts).toHaveLength(1);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(receiptRoot(), attempts[0]), "utf8")),
+    ).toMatchObject({
+      op: "order",
+      status: "verified",
+    });
     // pb record stop sends nothing again, so it doesn't say so.
     const stopped = await hook(
       post(`<login><password>${pw}</password></login>`, "application/xml"),
