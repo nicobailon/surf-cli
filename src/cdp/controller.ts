@@ -452,7 +452,10 @@ export class CDPController {
     this.consoleMessages.delete(tabId);
     // Chrome stops sending network events once the debugger detaches. Note when, keep what was
     // captured, and turn capture back on at the next attach.
-    const capture = this.networkCapture.get(tabId);
+    // Cancel can arrive while capture is still interrupted. Record it beyond the one-shot
+    // detach notice so navigation cannot retry the cancelled resume.
+    const capture = this.networkCapture.get(tabId) ??
+      (reason === "canceled_by_user" ? this.interruptedCapture.get(tabId) : undefined);
     if (capture) {
       this.interruptedCapture.set(tabId, capture);
       const interruptions = this.networkInterruptions.get(tabId) || [];
@@ -994,6 +997,8 @@ export class CDPController {
     if (!Number.isInteger(perBodyBytes) || perBodyBytes < 0 || !Number.isInteger(totalBytes) || totalBytes < 0) {
       throw new Error("network body caps must be non-negative integers");
     }
+    // An explicit start supersedes both pending retries and in-flight resume replies.
+    this.interruptedCapture.delete(tabId);
     this.networkCapture.set(tabId, { mode, perBodyBytes, totalBytes });
     if (!this.networkBodyBytes.has(tabId)) this.networkBodyBytes.set(tabId, 0);
     try {

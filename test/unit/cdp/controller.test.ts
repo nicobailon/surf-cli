@@ -1387,6 +1387,41 @@ describe("CDPController", () => {
       expect(controller.getNetworkCaptureStatus(tabId).active).toBe(false);
       expect(controller.getNetworkCaptureStatus(tabId).interruptions[0].resumedAt).toBeUndefined();
       expect(controller.isAttached(tabId)).toBe(false);
+
+      // Consuming the one-shot notice must not allow navigation to resume capture.
+      await expect(controller.sendCommand(tabId, "Runtime.evaluate")).rejects.toMatchObject({
+        code: "debugger_detached",
+        details: { reason: "canceled_by_user" },
+      });
+      mockChrome.debugger.attach.mockClear();
+      await controller.resumeNetworkCapture(tabId);
+      expect(mockChrome.debugger.attach).not.toHaveBeenCalled();
+      expect(controller.getNetworkCaptureStatus(tabId).interruptions.at(-1)?.reason).toBe(
+        "canceled_by_user",
+      );
+    });
+
+    it("keeps explicit capture settings after a failed resume", async () => {
+      await controller.enableNetworkTracking(tabId, { bodyMode: "all" });
+      mockChrome.debugger.onDetach.addListener.mock.calls.at(-1)?.[0]({ tabId }, "target_closed");
+      mockChrome.debugger.sendCommand
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("Network is unavailable"));
+
+      await controller.resumeNetworkCapture(tabId);
+      controller.clearNetworkRequests(tabId, { restart: true });
+      await controller.enableNetworkTracking(tabId, {
+        bodyMode: "none",
+        perBodyBytes: 0,
+        totalBytes: 0,
+      });
+      mockChrome.debugger.sendCommand.mockClear();
+      await controller.resumeNetworkCapture(tabId);
+      await request(0);
+      expect(controller.getNetworkEntries(tabId, { includeStatic: true })[0].bodyCapture.mode).toBe(
+        "none",
+      );
+      expect(mockChrome.debugger.sendCommand).not.toHaveBeenCalled();
     });
 
     it("only marks interrupted capture resumed once Network.enable succeeds", async () => {
