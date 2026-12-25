@@ -455,6 +455,54 @@ describe("accessibility tree", () => {
     expect(readRef("Cancel")).toBe(reported.ref);
   });
 
+  it("reports shadow field changes once, with local labels and redaction", async () => {
+    const host = element("spl-input");
+    const label = element("label");
+    label.append(text("First name"));
+    const field = new FakeInputElement("input");
+    field.setAttribute("id", "first-name");
+    const secret = new FakeInputElement("input");
+    secret.setAttribute("type", "password");
+    secret.setAttribute("aria-label", "Secret");
+    const slot = Object.assign(element("slot"), { assignedNodes: () => [secret] });
+    const unused = new FakeInputElement("input");
+    host.append(secret, unused);
+    const root = { childNodes: [label, field, slot], querySelector: () => label };
+    Object.assign(host, { shadowRoot: root });
+    Object.assign(field, { getRootNode: () => root });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    try {
+      (document.body as unknown as FakeElement).append(host);
+      beginPageChanges();
+      field.value = "Ada";
+      secret.value = "password-sentinel";
+      unused.value = "not rendered";
+      const { result } = await endPageChanges();
+      expect(result.changes).toEqual([
+        {
+          kind: "changed",
+          ref: expect.any(String),
+          role: "textbox",
+          name: "First name",
+          property: "value",
+          from: "",
+          to: "Ada",
+        },
+        {
+          kind: "changed",
+          ref: expect.any(String),
+          role: "textbox",
+          name: "Secret",
+          property: "value",
+          redacted: true,
+        },
+      ]);
+      expect(JSON.stringify(result)).not.toContain("password-sentinel");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("redacts sensitive field value changes and reports ordinary values", async () => {
     const password = new FakeInputElement("input");
     password.setAttribute("type", "password");

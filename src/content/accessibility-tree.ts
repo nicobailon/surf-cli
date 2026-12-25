@@ -104,7 +104,8 @@ function semanticStateEvidence(candidate: {
 function getValueFreeSemanticName(element: Element): string {
   const labelledBy = element.getAttribute("aria-labelledby");
   if (labelledBy) {
-    const label = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ");
+    const root = element.getRootNode() as Document | ShadowRoot;
+    const label = labelledBy.split(/\s+/).map((id) => root.getElementById(id)?.textContent || "").join(" ");
     if (boundedText(label, 160)) return boundedText(label, 160);
   }
   for (const attribute of ["aria-label", "placeholder", "title", "alt"]) {
@@ -112,7 +113,8 @@ function getValueFreeSemanticName(element: Element): string {
     if (label) return label;
   }
   if (element.id) {
-    const label = document.querySelector(`label[for="${element.id}"]`);
+    const root = element.getRootNode() as Document | ShadowRoot;
+    const label = root.querySelector(`label[for="${CSS.escape(element.id)}"]`);
     const text = boundedText(label?.textContent, 160);
     if (text) return text;
   }
@@ -1968,7 +1970,11 @@ function capturePageSnapshot(): { snapshot: PageSnapshot; elements: Element[] } 
         childRegion = null;
       }
     }
-    for (const child of Array.from(element.childNodes)) {
+    // Follow the rendered tree once: light children of a shadow host appear through slots.
+    const children = element.tagName === "SLOT"
+      ? (element as HTMLSlotElement).assignedNodes({ flatten: true })
+      : (element.shadowRoot ?? element).childNodes;
+    for (const child of Array.from(children)) {
       if (child instanceof Element) {
         visit(child, childContainer, childRegion);
       } else if (child.nodeType === Node.TEXT_NODE && shown && childRegion !== null) {
