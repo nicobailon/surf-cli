@@ -102,14 +102,34 @@ function groupSelector(doc, els, key) {
 
 function bestGroup(doc) {
   const groups = new Map();
-  for (const el of findAll((node) => !SKIP_TAGS.has(node.name), doc.children)) {
-    if ([...ancestors(el)].some((above) => above.name === "head")) continue;
-    const key = keyOf(el);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(el);
+  // Only the innermost occurrence of a key on a path can be a list item. Track the
+  // nearest one as we enter and leave elements, without walking back up for each key.
+  const active = new Map();
+  const wrappers = new Set();
+  const stack = [{ el: doc }];
+  while (stack.length) {
+    const { el, key, previous } = stack.pop();
+    if (key) {
+      if (previous) active.set(key, previous);
+      else active.delete(key);
+      continue;
+    }
+    if (el.name === "head") continue;
+    if (el.type === "tag" && !SKIP_TAGS.has(el.name)) {
+      const itemKey = keyOf(el);
+      const above = active.get(itemKey);
+      if (above) wrappers.add(above);
+      active.set(itemKey, el);
+      stack.push({ key: itemKey, previous: above });
+      if (!groups.has(itemKey)) groups.set(itemKey, []);
+      groups.get(itemKey).push(el);
+    }
+    const children = elementChildren(el);
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ el: children[i] });
   }
   let best;
-  for (const [key, els] of groups) {
+  for (const [key, group] of groups) {
+    const els = group.filter((el) => !wrappers.has(el));
     if (els.length < MIN_ITEMS || !els.every(holdsKey)) continue;
     const sampled = els.slice(0, 20);
     const score = (els.length * sampled.reduce((sum, el) => sum + richness(el), 0)) / sampled.length;
@@ -121,7 +141,7 @@ function bestGroup(doc) {
 // The wrapper an item sits in when it adds no text (dd around div.meta).
 function outermost(el) {
   let node = el;
-  while (node.parent?.type === "tag" && textOf(node.parent) === textOf(el) && elementChildren(node.parent).length === 1) node = node.parent;
+  while (node.parent?.type === "tag" && elementChildren(node.parent).length === 1 && !ownText(node.parent)) node = node.parent;
   return node;
 }
 

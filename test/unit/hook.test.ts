@@ -440,6 +440,30 @@ describe("op-infer", () => {
     return { ...found, read: readResponse(response, found.extract) };
   };
 
+  it.each([
+    [10, 5, "cards"],
+    [30, 5, "links"],
+    [30, 10, "cards"],
+    [30, 20000, "cards"],
+    [30, 20000, "outside"],
+  ] as const)("reads %i items through %i wrappers (%s)", (count, depth, kind) => {
+    const list = Array.from({ length: count }, (_, i) => {
+      const link = `<a href="/p/${i}">Item ${i}</a>`;
+      return kind === "links"
+        ? link
+        : `<article class="product"><h2>${link}</h2><span class="price">$${i}</span></article>`;
+    }).join("");
+    const nest = "<div>".repeat(depth) + (kind === "outside" ? "" : list) + "</div>".repeat(depth);
+    const found = infer(
+      `<body><h1>Store</h1>${nest}${kind === "outside" ? list : ""}</body>`,
+      "https://store.test/",
+    );
+    expect(found.count).toBe(count);
+    expect(found.read.map((row: { url: string }) => row.url)).toEqual(
+      Array.from({ length: count }, (_, i) => `https://store.test/p/${i}`),
+    );
+  });
+
   it("reads a book listing: the repeated item with a link, its title attribute and classed fields", () => {
     const found = infer(booksList, "https://books.toscrape.com/catalogue/page-1.html");
     expect(found.extract).toEqual({
