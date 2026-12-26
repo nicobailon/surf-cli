@@ -2226,7 +2226,7 @@ export async function handleMessage(
         await new Promise((r) => setTimeout(r, pollInterval));
       }
       return {
-        error: `Timeout waiting for ${message.url} to return ${expect}`,
+        error: `Timeout waiting for ${message.url} to return ${expect}${lastError ? ` (${lastError})` : ""}`,
         lastError,
         time: Date.now() - startTime
       };
@@ -2262,7 +2262,8 @@ export async function handleMessage(
 
         try {
           hostname = new URL(url).hostname.replace(/[^a-zA-Z0-9.-]/g, "_");
-          const testTab = await chrome.tabs.create({ url, active: false });
+          // The page opens only once its load is listened for: a fast one is done before the debugger attaches.
+          const testTab = await chrome.tabs.create({ url: "about:blank", active: false });
           if (!testTab.id) throw new Error("Failed to create tab");
           testTabId = testTab.id;
 
@@ -2271,29 +2272,26 @@ export async function handleMessage(
           } catch (e) {}
 
           await new Promise<void>((resolve) => {
-            const onComplete = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
-              if (details.tabId === testTabId && details.frameId === 0) {
-                chrome.webNavigation.onCompleted.removeListener(onComplete);
-                chrome.webNavigation.onErrorOccurred.removeListener(onError);
-                resolve();
-              }
-            };
-            const onError = (details: chrome.webNavigation.WebNavigationFramedErrorCallbackDetails) => {
-              if (details.tabId === testTabId && details.frameId === 0) {
-                chrome.webNavigation.onCompleted.removeListener(onComplete);
-                chrome.webNavigation.onErrorOccurred.removeListener(onError);
-                errors.push(`Navigation error: ${details.error}`);
-                resolve();
-              }
-            };
-            chrome.webNavigation.onCompleted.addListener(onComplete);
-            chrome.webNavigation.onErrorOccurred.addListener(onError);
-            setTimeout(() => {
+            const finish = (error?: string) => {
               chrome.webNavigation.onCompleted.removeListener(onComplete);
               chrome.webNavigation.onErrorOccurred.removeListener(onError);
-              errors.push("Navigation timeout (30s)");
+              clearTimeout(timer);
+              if (error) errors.push(error);
               resolve();
-            }, 30000);
+            };
+            // The tab's first, blank page can report its own load after the listeners are on.
+            const ours = (details: { tabId: number; frameId: number; url: string }) =>
+              details.tabId === testTabId && details.frameId === 0 && (details.url !== "about:blank" || url === "about:blank");
+            const onComplete = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
+              if (ours(details)) finish();
+            };
+            const onError = (details: chrome.webNavigation.WebNavigationFramedErrorCallbackDetails) => {
+              if (ours(details)) finish(`Navigation error: ${details.error}`);
+            };
+            const timer = setTimeout(() => finish("Navigation timeout (30s)"), 30000);
+            chrome.webNavigation.onCompleted.addListener(onComplete);
+            chrome.webNavigation.onErrorOccurred.addListener(onError);
+            chrome.tabs.update(testTabId!, { url }).catch((e) => finish(e instanceof Error ? e.message : String(e)));
           });
 
           await new Promise(r => setTimeout(r, 2000));
