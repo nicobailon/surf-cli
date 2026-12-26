@@ -61,6 +61,11 @@ describe("site-match", () => {
     expect(matchSite(`https://${"a".repeat(70)}.mybank.com/`, sites)).toBe("mybank.com");
     expect(matchSite("about:blank", sites)).toBeNull();
     expect(matchSite("chrome://settings", sites)).toBeNull();
+    // The browser requests the page to show its source.
+    expect(matchSite("view-source:https://login.mybank.com/x", sites)).toBe("mybank.com");
+    expect(matchSite("VIEW-SOURCE:http://mybank.com:8080/", sites)).toBe("mybank.com");
+    expect(matchSite("view-source:https://example.org/?u=https://mybank.com/", sites)).toBeNull();
+    expect(matchSite("view-source:about:blank", sites)).toBeNull();
     expect(matchSite(undefined, sites)).toBeNull();
     expect(matchSite("https://mybank.com/", [])).toBeNull();
   });
