@@ -82,7 +82,7 @@ const HOST_VERSION = process.env.SURF_TEST_HOST_VERSION || require("../package.j
 const { classifyTool } = require("./tool-scope.cjs");
 const { fromExtensionError, surfError } = require("./surf-error.cjs");
 const { readExcludedSites } = require("./config.cjs");
-const { matchSite, urlHost, withScheme } = require("./site-match.cjs");
+const { innerUrl, matchSite, urlHost, withScheme } = require("./site-match.cjs");
 const {
   DEFAULT_VIDEO_FPS,
   VideoRecorder,
@@ -611,7 +611,8 @@ function siteNotAllowedError(url, sites, { tab = false } = {}) {
 function refuseSiteUrls(request, urls, excluded = readExcludedSites(), { tab = false } = {}) {
   const sites = clientSites(request);
   for (const url of urls) {
-    const host = matchSite(url, excluded);
+    // Only the exclusion looks inside view-source: a client limited to some sites can't open one at all.
+    const host = matchSite(innerUrl(url), excluded);
     if (host) throw siteExcludedError(host);
     if (!sites || (!tab && !url) || NO_SITE_URL.test(url || "") || matchSite(url, sites)) continue;
     throw siteNotAllowedError(url, sites, { tab });
