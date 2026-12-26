@@ -266,7 +266,8 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
       // The capture holds the write because the page, or the --do steps (when it came after them), sent it once.
       const sentBy = capture.after !== undefined && entry.ts >= capture.after ? "do" : "page";
       // With --dry-run too: the form was sent all the same.
-      recordSend({ site, op: validateOp(draft, { origins: [] }), examples, template: named.request, sent });
+      const guarded = recordSend({ site, op: validateOp(draft, { origins: [] }), examples, template: named.request, sent });
+      if (!guarded) named.warnings.push("the send that was captured is not counted by the write guard: surf use with the same inputs sends it again");
       return saved({ args: draft.args, extract: draft.extract, test: null, sentBy, run: [...runLine(examples), "--write"] });
     } catch (error) {
       return { ...base, status: "error", exitCode: 1, error: error.message, draft };
@@ -303,22 +304,38 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
   }
 }
 
-// The value `sent` carries where `template` has `mark` as a whole value: a query or body value, or
-// a path segment.
-function carried(template, sent, mark) {
+// The value `sent` carries where `template` has `mark`: as a whole query or body value, or in a path
+// segment, whole or part of it. `examples` fills the other inputs of that segment.
+function carried(template, sent, mark, examples) {
   const inText = valueIn(template.body, sent.body, mark.slice(2, -2), template.headers?.["content-type"]);
   if (inText !== undefined) return inText;
   const fields = inFields({ query: template.query, body: template.body }, { query: sent.query, body: sent.body }, mark);
   if (fields !== undefined) return fields;
   const url = new URL(sent.url);
-  const index = template.url.slice(url.origin.length).split("/").indexOf(mark);
-  const segment = index === -1 ? undefined : url.pathname.split("/")[index];
+  const segments = template.url.slice(url.origin.length).split("/");
+  const index = segments.findIndex((item) => item.includes(mark));
+  const segment = index === -1 ? undefined : inSegment(segments[index], url.pathname.split("/")[index], mark, examples);
   if (!segment) return undefined;
   try {
     return decodeURIComponent(segment);
   } catch {
     return segment;
   }
+}
+
+// The text `segment` has where `template` has `mark`; undefined when another input there has no
+// example, as the two could be split in more than one way.
+function inSegment(template, segment, mark, examples) {
+  let pattern = "";
+  for (const part of template.split(/(\{\{[a-zA-Z0-9._-]+\}\})/)) {
+    if (part === mark) pattern += pattern.includes("(?<value>") ? "\\k<value>" : "(?<value>.+)";
+    else {
+      const name = part.match(/^\{\{(.+)\}\}$/)?.[1];
+      if (name && examples[name] === undefined) return undefined;
+      pattern += (name ? encodeURIComponent(examples[name]) : part).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return segment?.match(new RegExp(`^${pattern}$`))?.groups.value;
 }
 
 function inFields(template, sent, mark) {
@@ -334,18 +351,20 @@ function inFields(template, sent, mark) {
 // A write the capture holds was sent once, so it gets the receipt `surf use <site> <op> --<inputs>
 // --write` reserves for the same inputs (runHostPlaybook in host.cjs): the same op, and the inputs
 // as the CLI reads them with the op's defaults. The duplicate guard then counts it as a use send.
+// Returns false, with no receipt, when an input's value can't be read from the request.
 function recordSend({ site, op, examples, template, sent }) {
   // A secret input has no example; its value is the one the request carried, kept only in the key's HMAC.
   const given = {};
   for (const [name, example] of Object.entries(examples)) {
-    const value = example ?? carried(template, sent, `{{${name}}}`);
-    if (value === undefined || typeof value === "object") return;
+    const value = example ?? carried(template, sent, `{{${name}}}`, examples);
+    if (value === undefined || typeof value === "object") return false;
     given[name] = optionValue(String(value));
   }
   // Recorded even over a receipt for the same inputs: this send has happened. The pick is a write
   // the site answered 200 to 399 (rankRequests), so the send is verified.
   const receipt = reserveReceipt({ playbookId: site, op, args: resolveArgs(op, given), repeat: true });
   updateReceipt(receipt, "verified");
+  return true;
 }
 
 // A rebuilt op keeps the old one's description, inputs (by name, with their specs) and expect, so
