@@ -74,7 +74,10 @@ describe("a URL typed without a scheme", () => {
     ["  www.example.com/a#b ", "https://www.example.com/a#b"],
     ["//cdn.example.com/a.js", "https://cdn.example.com/a.js"],
     ["example.com:8443/x", "http://example.com:8443/x"],
-    ["example.com:80", "https://example.com:80"],
+    ["example.com:80", "http://example.com:80"],
+    ["example.com:80/a?b=1", "http://example.com:80/a?b=1"],
+    ["ada@example.com:80", "http://ada@example.com:80"],
+    ["example.com:443", "http://example.com:443"],
     ["127.0.0.1:50604/404", "http://127.0.0.1:50604/404"],
     ["192.168.1.1", "http://192.168.1.1"],
     ["[::1]:3000/", "http://[::1]:3000/"],
@@ -84,6 +87,7 @@ describe("a URL typed without a scheme", () => {
     ["printer/status", "http://printer/status"],
     ["nas.local", "http://nas.local"],
     ["/tmp/report.html", "file:///tmp/report.html"],
+    ["/tmp/a#b?.html", "file:///tmp/a%23b%3F.html"],
   ])("%s opens %s", (typed, opened) => {
     expect(withScheme(typed)).toBe(opened);
   });
@@ -98,6 +102,7 @@ describe("a URL typed without a scheme", () => {
     "chrome://version",
     "chrome-extension://abc/page.html",
     "view-source:https://example.com",
+    "tel:18005551212",
     "",
     undefined,
   ])("leaves %s as it is", (url) => {

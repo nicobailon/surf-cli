@@ -59,6 +59,8 @@ function matchSite(url, hosts) {
   return hosts.find((pattern) => hostMatches(host, pattern)) ?? null;
 }
 
+const { pathToFileURL } = require("url");
+
 // Hosts Chrome's address bar opens over http: an IP address, a name without a dot and local names.
 const LOCAL_HOST = /^\[|^\d+(\.\d+){3}$|^[^.]+$|\.(localhost|local|internal|test|lan|home\.arpa)$/;
 
@@ -70,10 +72,12 @@ const LOCAL_HOST = /^\[|^\d+(\.\d+){3}$|^[^.]+$|\.(localhost|local|internal|test
 function withScheme(input) {
   if (typeof input !== "string") return input;
   const text = input.trim().replace(/^\/\//, "");
-  if (!text || (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:]+:\d+([/?#]|$)/.test(text))) return input;
-  if (text.startsWith("/")) return `file://${text}`;
+  if (!text || (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:]+:\d{1,5}([/?#]|$)/.test(text))) return input;
+  if (text.startsWith("/")) return pathToFileURL(text).href;
   const parsed = URL.canParse(`http://${text}`) ? new URL(`http://${text}`) : null;
-  return `${parsed && (parsed.port || LOCAL_HOST.test(parsed.hostname)) ? "http" : "https"}://${text}`;
+  // From the text: the parser drops a port that is the scheme's own (80).
+  const hasPort = /:\d+$/.test(text.replace(/[/?#].*$/s, ""));
+  return `${parsed && (hasPort || LOCAL_HOST.test(parsed.hostname)) ? "http" : "https"}://${text}`;
 }
 
 module.exports = { normalizeSiteHost, hostMatches, matchSite, urlHost, withScheme };
