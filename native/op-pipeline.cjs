@@ -46,6 +46,15 @@ const NO_RECORDS = Symbol("no records");
 const MIN_DOCUMENT_SHARE = 0.5;
 const DOCUMENT_ONLY = "Chrome refused the debugger here (another extension's frame), so hook read the page's own HTML only; data the page loads afterwards (XHR/fetch) was not seen.";
 
+// A pick that passes its own test but may not be what the user meant (inferResponse's `doubt`).
+const MENU_PICKED = "the best list hook found is one of the site's menus (navigation, header, footer or sidebar), not the page's own content; check its records before you use this op.";
+const NO_LIST = "hook found no list in this page, so the op reads one record about the page itself. If you want a list, ";
+// A recording takes its steps from what the user did: --do is surf hook's alone.
+const doubtWarning = (doubt, recorded) =>
+  doubt === "menu" ? MENU_PICKED
+  : recorded ? `${NO_LIST}record again and make the page load it before you stop, or stop with --match and a part of the URL of the request that holds it.`
+  : `${NO_LIST}add --do steps that load it, or --match a part of the URL of the request that holds it.`;
+
 /** Chrome's refusal with `tail` after its message, keeping its code and details. */
 function refusal({ code, message, ...details }, tail) {
   return surfError(code, `${message} ${tail}`, details);
@@ -202,9 +211,9 @@ async function makeOp(params) {
  * saves nothing and returns status "dry-run", exit 0, with the draft it would save. A string body
  * that still holds a secret-looking key with a literal value is refused (error 1, `refused:
  * "keep-body"`, no draft) unless keepBody; the refusal says a rerun sends a write again unless
- * rerunSends is false (pb record stop).
+ * recorded (pb record stop).
  */
-async function pickOp({ capture, goal = "", samples = {}, typed = [], template, match, site, op: id, source, previous, dryRun = false, keepBody = false, rerunSends = true, ...context }) {
+async function pickOp({ capture, goal = "", samples = {}, typed = [], template, match, site, op: id, source, previous, dryRun = false, keepBody = false, recorded = false, ...context }) {
   const ranked = rankRequests(capture.entries, { pageUrl: capture.pageUrl, pageText: capture.pageText, goal, after: capture.after });
   const chosen = pickRequest(ranked, { match });
   if (chosen.error) {
@@ -248,7 +257,7 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
         recordSend({ site, op: validateOp(draft, { origins: [] }), examples, template: named.request, sent });
       } catch {}
     }
-    const resend = effect === "write" && rerunSends ? "; the request was already sent once, so a rerun with --keep-body sends it again" : "";
+    const resend = effect === "write" && !recorded ? "; the request was already sent once, so a rerun with --keep-body sends it again" : "";
     return { ...base, status: "error", exitCode: 1, refused: "keep-body", error: `the request body keeps a literal value under "${left}", a secret-looking key surf could not make an input, so nothing was saved; check the body, then add --keep-body to save it as it is${resend}` };
   }
   if (left) named.warnings.push(`--keep-body: the request body keeps a literal value under "${left}"`);
@@ -281,6 +290,7 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
     const submit = WRITE_VERB.test(goal) && !capture.after && !previous ? `; a form's POST is captured only when --do submits the form: --do 'type "…" --into "<css>" | click --selector "<css>"'` : "";
     if (!found) throw Object.assign(new Error(`found no records or fields in the response of ${sent.url}${submit}`), { [NO_RECORDS]: true });
     draft.extract = found.extract;
+    if (found.doubt) named.warnings.push(doubtWarning(found.doubt, recorded));
     if (named.paging) draft.page = { into: named.paging.name, next: named.paging.next === "+count" ? `+${found.count ?? 1}` : named.paging.next };
     if (previous) keepNames(draft, previous);
     await context.sleep(GAP_MS);

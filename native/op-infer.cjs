@@ -93,27 +93,34 @@ function keyOf(el) {
   return `${above} > ${el.name}`;
 }
 
+// The selectors a group's items may be found by, shortest first; the path tells them from elements
+// elsewhere, and from the wrappers around plain items.
+const selectorsOf = (first, key) => [...(idOf(first) ? [`${first.name}#${idOf(first)}`] : []), ...classesOf(first).map((name) => `${first.name}.${name}`), classesOf(first).length ? `${first.name}.${classesOf(first).join(".")}` : key, ...pathTo(first)];
+
 // The selector that matches exactly these elements in the document.
 function groupSelector(doc, els, key) {
-  const [first] = els;
-  const options = [...(idOf(first) ? [`${first.name}#${idOf(first)}`] : []), ...classesOf(first).map((name) => `${first.name}.${name}`), ...(classesOf(first).length ? [`${first.name}.${classesOf(first).join(".")}`] : [key])];
-  return options.find((selector) => { const found = selectAll(doc, selector); return found.length === els.length && els.every((el) => found.includes(el)); });
+  return selectorsOf(els[0], key).find((selector) => { const found = selectAll(doc, selector); return found.length === els.length && els.every((el, index) => found[index] === el); });
 }
 
 // The document's elements by keyOf, in document order, each with what it holds: `texts` (elements
 // with text of their own) and `links`; `nested`, how many of its group it holds directly; and
-// `own`, the texts and textless links outside those. One walk, whatever the depth.
+// `own`, the texts and textless links outside those; `menu`, whether it sits in one of the site's menus,
+// "wide" for a dropdown that holds over half of the page's text. One walk, whatever the depth.
 function groupsOf(doc) {
   const groups = new Map();
   const innermost = new Map();
-  const start = (el, nodes) => ({ el, nodes, at: 0, texts: 0, links: 0, reads: 0, nested: 0, nestedReads: 0 });
+  const start = (el, nodes) => ({ el, nodes, at: 0, texts: 0, links: 0, reads: 0, nested: 0, nestedReads: 0, size: 0, main: false });
   const stack = [start(undefined, doc.children)];
+  const [page] = stack;
+  const walked = [];
   for (let held = stack[0]; held; held = stack.at(-1)) {
     const el = held.nodes[held.at++];
     if (el) {
       if (!el.attribs || el.name === "head") continue;
       const inner = start(el, el.children);
+      inner.above = held;
       stack.push(inner);
+      walked.push(inner);
       if (SKIP_TAGS.has(el.name)) continue;
       inner.key = keyOf(el);
       if (!groups.has(inner.key)) groups.set(inner.key, []);
@@ -126,10 +133,18 @@ function groupsOf(doc) {
     const above = stack.at(-1);
     if (!above) break;
     const link = held.el.name === "a" && held.el.attribs.href !== undefined;
-    if (ownText(held.el) !== "") {
+    const own = ownText(held.el);
+    if (own !== "") {
       held.texts++;
-      if (!SKIP_TAGS.has(held.el.name)) held.reads++;
+      if (!SKIP_TAGS.has(held.el.name)) {
+        held.reads++;
+        held.size += own.length;
+      }
     }
+    above.size += held.size;
+    held.main ||= isMainPart(held.el) || HOLDS_MAIN.has(held.el.name) || held.el.attribs.role === "tabpanel";
+    above.main ||= held.main;
+    page.hasMain ||= isMainPart(held.el);
     if (link && held.reads === 0) held.reads = 1;
     above.texts += held.texts;
     above.reads += held.reads;
@@ -142,6 +157,13 @@ function groupsOf(doc) {
       held.outer.nestedReads += held.reads;
     }
   }
+  for (const held of walked) {
+    held.inMain = held.above.inMain || isMainPart(held.el);
+    if (held.above.menu === true || isMenu(held.el)) held.menu = true;
+    else if (held.main || !namesMenu(held.el)) held.menu = held.above.menu;
+    else if (held.size * 2 <= page.size || (page.hasMain && !held.inMain)) held.menu = true;
+    else held.menu = held.el.name === "details" ? "wide" : held.above.menu;
+  }
   return groups;
 }
 
@@ -153,7 +175,7 @@ const richness = ({ el, texts, nested, own }) => Math.min(12, nested === 1 && el
 function pathTo(el) {
   const path = [el.name];
   for (const above of ancestors(el)) {
-    if (above.name === "html") break;
+    if (above.name === "html" || path.length > MAX_PATH) break;
     const [name] = classesOf(above);
     path.unshift(idOf(above) ? `${above.name}#${idOf(above)}` : name ? `${above.name}.${name}` : above.name);
     if (idOf(above) || name) break;
@@ -161,22 +183,88 @@ function pathTo(el) {
   return path.length <= MAX_PATH ? [path.join(" > ")] : [];
 }
 
-function bestGroup(doc) {
-  let best;
+// The site's menus: a page's own list is rarely in one, so a group there counts a twentieth.
+const MENU_TAGS = new Set(["nav", "header", "footer", "menu", "aside"]);
+const MENU_ROLES = new Set(["navigation", "menu", "menubar", "banner", "contentinfo", "complementary"]);
+const MENU_NAMES = new Set(["nav", "navbar", "navigation", "sidebar", "footer", "breadcrumb", "breadcrumbs"]);
+const isMenu = (el) => MENU_TAGS.has(el.name) || MENU_ROLES.has(el.attribs.role);
+const inMenu = (el) => isMenu(el) || [...ancestors(el)].some(isMenu);
+// A name is a weaker sign: `sidebar-layout` wraps the whole page, and `nav-home` is a tab's content. So
+// it marks nothing that holds what a menu doesn't (HOLDS_MAIN, a tab panel), nor over half of the page's
+// text, unless the page's main part is elsewhere. A <details> is a menu only when named so, since it
+// often folds the page's own content; a wide one only where it holds bare links (rankGroups).
+const wordsOf = (el) => [idOf(el) || "", ...classesOf(el)].flatMap((name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/));
+const namesMenu = (el) => wordsOf(el).some((word) => MENU_NAMES.has(word) || (el.name === "details" && (word === "menu" || word === "dropdown")));
+const isMainPart = (el) => el.name === "main" || el.attribs.role === "main";
+const HOLDS_MAIN = new Set(["h1", "aside", "footer"]);
+const MENU_WEIGHT = 0.05;
+// A record without a name or a link of its own is more likely half of one, or a box of several.
+const weightOf = (fields, boxed) => {
+  const name = Object.keys(fields).some((field) => /(^|_)(title|text|name|headline|heading)$/.test(field));
+  if (name && fields.url && !boxed) return 1;
+  return (name || fields.url) && Object.keys(fields).length > 1 ? 0.5 : 0.25;
+};
+// Two halves lose to an element that holds both.
+const PAIR_WEIGHT = 0.99;
+// Bare links inside another list's items (a post's tags) are its parts, unless they lead it by this much.
+const PART_LEAD = 1.5;
+// How many more elements than its group a selector may match, when none matches just the group.
+const MAX_WIDER = 1.5;
+// Groups tried before giving up, so a huge page with none to read ends soon; 87 real pages needed at most 8.
+const MAX_TRIES = 20;
+
+// The groups that can be a list, best first: { key, group, items, score, menu } (menu: some items sit in one).
+function rankGroups(doc) {
+  const ranked = [];
+  const add = (key, group, items, weight, menu = false) => {
+    if (items.length < MIN_ITEMS || !items.every(holdsKey)) return;
+    const sampled = items.slice(0, 20);
+    const score = (weight * items.length * sampled.reduce((sum, item) => sum + richness(item), 0)) / sampled.length;
+    ranked.push({ key, group, items, score, menu, depth: depthOf(items[0].el) });
+  };
   for (const [key, group] of groupsOf(doc)) {
     // An element that only wraps others of its group is no item, but an <li> always is one.
     const items = group.filter(({ el, nested, own }) => nested === 0 || own > 0 || el.name === "li");
-    if (items.length < MIN_ITEMS || !items.every(holdsKey)) continue;
-    const sampled = items.slice(0, 20);
-    const score = (items.length * sampled.reduce((sum, item) => sum + richness(item), 0)) / sampled.length;
-    if (!best || score > best.score || (score === best.score && depthOf(items[0].el) > depthOf(best.items[0].el))) best = { key, group, items, score };
+    if (items.length < MIN_ITEMS) continue;
+    const wide = items.filter(({ menu }) => menu === "wide");
+    const bare = wide.reduce((sum, item) => sum + richness(item), 0) <= wide.length;
+    const outside = items.filter(({ menu }) => !menu || (menu === "wide" && !bare));
+    if (outside.length < items.length) add(key, group, items, MENU_WEIGHT, true);
+    add(key, group, outside, 1);
+    // Elements with no class share a key across the page's lists, so each list also counts alone.
+    if (classesOf(items[0].el).length) continue;
+    const lists = new Map();
+    for (const item of outside) {
+      for (const path of pathTo(item.el)) {
+        if (!lists.has(path)) lists.set(path, []);
+        lists.get(path).push(item);
+      }
+    }
+    if (lists.size > 1) for (const [path, list] of lists) add(path, list, list, 1);
   }
-  if (!best) return undefined;
-  const els = best.items.map(({ el }) => el);
-  if (els.length === best.group.length) return { key: best.key, els };
-  // The wrappers match a plain item's key too, so its path tells them apart.
-  const key = [best.key, ...pathTo(els[0])].find((option) => groupSelector(doc, els, option));
-  return key ? { key, els } : { key: best.key, els: best.group.map(({ el }) => el) };
+  return ranked.sort((a, b) => b.score - a.score || b.depth - a.depth);
+}
+
+const holdsAll = (els, inner) => {
+  const outer = new Set(els);
+  return inner.every((el) => [...ancestors(el)].some((above) => outer.has(above)));
+};
+
+// The list of the best group whose items a selector finds and whose fields read.
+function bestList(doc, baseUrl) {
+  let best;
+  for (const { key, group, items, score, menu } of rankGroups(doc).slice(0, MAX_TRIES)) {
+    if (best && score * PART_LEAD <= best.score) break;
+    const els = items.map(({ el }) => el);
+    const holdsBest = best && best.bare && els.length < best.els.length && holdsAll(els, best.els);
+    if (best && score <= best.score && !holdsBest) continue;
+    const found = listExtract(doc, { key, els }, baseUrl) || (els.length < group.length ? listExtract(doc, { key, els: group.map(({ el }) => el) }, baseUrl) : undefined);
+    if (!found) continue;
+    const weighed = score * found.weight;
+    const lead = holdsBest && found.weight > 0.9 ? PART_LEAD : 1;
+    if (!best || weighed * lead > best.score) best = { found, els, score: weighed, menu, bare: items.every((item) => richness(item) <= 1) };
+  }
+  return best && { extract: best.found.extract, count: best.found.count, ...(best.menu ? { doubt: "menu" } : {}) };
 }
 
 // The wrapper an item sits in when it adds no text (dd around div.meta).
@@ -186,15 +274,44 @@ function outermost(el) {
   return node;
 }
 
-const previousElement = (el) => { const siblings = elementChildren(el.parent); return siblings[siblings.indexOf(el) - 1]; };
+const previousElement = (el) => domUtils().prevElementSibling(el);
+const nextElement = (el) => domUtils().nextElementSibling(el);
 
 // Records split across siblings (dt then dd): { heads, bodies, body } (the body's tag), or nothing.
-function siblingPairs(els) {
+function siblingPairs(doc, els) {
+  const rows = els.map(rowOf);
+  if (rows.every(Boolean)) return rowPairs(doc, rows);
   const bodies = els.map(outermost);
-  const heads = bodies.map(previousElement);
-  if (heads.some((head, index) => !head || head.name === bodies[index].name || head.name !== heads[0].name)) return undefined;
   if (bodies.some((body) => body.name !== bodies[0].name)) return undefined;
+  const heads = bodies.map(previousElement);
+  if (heads.some((head, index) => !head || head.name === bodies[index].name || head.name !== heads[0].name || textOf(head) === "")) return undefined;
   return { heads, bodies, body: bodies[0].name };
+}
+
+// The table row an element fills: every other cell is empty.
+function rowOf(el) {
+  let node = el;
+  while (node?.type === "tag" && node.name !== "tr") {
+    const above = node.parent;
+    if (above?.type !== "tag" || above.children.some((child) => child !== node && rawText(child).trim() !== "")) return undefined;
+    node = above;
+  }
+  return node?.type === "tag" ? node : undefined;
+}
+
+// A record over two table rows, which no element can wrap: a classed row, then one with other cells.
+// `rows` are either half; a few records may lack what made them a group (a job ad's score).
+function rowPairs(doc, rows) {
+  const cells = (row) => elementChildren(row).map((cell) => [cell.name, ...classesOf(cell)].join(".")).join(" ");
+  for (const first of [previousElement(rows[0]), rows[0]]) {
+    if (first?.name !== "tr" || !classesOf(first).length) continue;
+    const heads = findAll((el) => el.name === "tr" && keyOf(el) === keyOf(first), doc.children);
+    const bodies = heads.map(nextElement);
+    if (bodies.some((body, at) => body?.name !== "tr" || keyOf(body) === keyOf(first) || textOf(body) === "" || cells(body) === cells(heads[at]))) continue;
+    const half = new Set(first === rows[0] ? heads : bodies);
+    if (rows.every((row) => half.has(row)) && rows.length * 5 >= heads.length * 4) return { heads, bodies, body: "tr" };
+  }
+  return undefined;
 }
 
 // A selector under `root` whose first match is `el`, tried in every item (`check`). A class field's
@@ -204,9 +321,11 @@ function relativeSelector(el, root, check, classed = false) {
   for (const name of classesOf(el)) options.push(el.name === "a" || isHeading(el) ? `${el.name}.${name}` : `.${name}`);
   const heading = [...ancestors(el, root)].find(isHeading);
   if (heading && !classed) options.push(`${heading.name} ${el.name}`);
+  const box = classed ? undefined : [...ancestors(el, root)].find((above) => classesOf(above).length > 0);
   for (const [name, value] of classed ? [] : Object.entries(el.attribs)) {
     if (NAME.test(name) && !["href", "src", "id", "class", "style"].includes(name) && value && value.length < 40 && !/["\\]/.test(value)) options.push(`${el.name}[${name}="${value}"]`);
   }
+  if (box) for (const name of classesOf(box)) options.push(`.${name} ${el.name}`);
   return options.find((selector) => selectAll(root, selector)[0] === el && check(selector));
 }
 
@@ -232,10 +351,15 @@ function fieldName(className, itemClasses) {
 /**
  * Fields of the records in `items` (elements of one kind), read from the first: title, url, id,
  * then up to 6 classed descendants with short text that varies. `check(spec)` says whether a
- * field reads in most records; `prefix` goes before each selector (siblings: "+ dd ").
+ * field reads in most records; `prefix` goes before each selector (siblings: "+ dd "). `named`: the
+ * title is more than a link's text.
  */
 function itemFields(items, { check, prefix = "" }) {
-  const [first] = items;
+  // Not what an item inside an item holds (a reply, a tree's branch); read from the first with a link of its own.
+  const inside = new Set(items);
+  const linksOf = (item) => [...(item.name === "a" && item.attribs.href ? [item] : []), ...selectAll(item, "a[href]").filter((el) => itsOwn(el, item))];
+  const itsOwn = (el, item) => ![...ancestors(el, item)].some((above) => inside.has(above));
+  const first = items.find((item) => linksOf(item).length > 0) || items[0];
   const fields = {};
   const used = [];
   const add = (name, el, selector, attr) => {
@@ -248,9 +372,12 @@ function itemFields(items, { check, prefix = "" }) {
     if (el) used.push(el);
     return true;
   };
-  const relative = (el, classed) => relativeSelector(el, first, (selector) => items.every((item) => selectAll(item, selector).length > 0), classed);
-  const heading = domUtils().findOne(isHeading, first.children);
-  const links = [...(first.name === "a" && first.attribs.href ? [first] : []), ...selectAll(first, "a[href]")];
+  // Every item holds it; most do when the items were found by the row or term before them.
+  const enough = prefix ? items.length * 0.8 : items.length;
+  const relative = (el, classed) => relativeSelector(el, first, (selector) => items.filter((item) => selectAll(item, selector).length > 0).length >= enough, classed);
+  // The highest heading: a card can start with its category in a lower one.
+  const heading = findAll(isHeading, first.children).filter((el) => itsOwn(el, first)).reduce((best, el) => (!best || el.name < best.name ? el : best), undefined);
+  const links = linksOf(first);
   const link = links.find((a) => (heading && (a === heading.parent || [...ancestors(a, first)].includes(heading) || selectAll(a, heading.name).includes(heading)))) || links.reduce((best, a) => (!best || textOf(a).length > textOf(best).length ? a : best), undefined);
   if (heading) {
     const inner = selectAll(heading, "a[title]")[0];
@@ -282,38 +409,56 @@ function itemFields(items, { check, prefix = "" }) {
     const selector = relative(el, true);
     if (!selector) continue;
     const values = items.map((item) => readField(item, `${selector}${attr ? `@${attr}` : ""}`, ""));
-    if (items.length >= MIN_ITEMS && new Set(values.map(String)).size === 1) continue;
+    if (items.length >= MIN_ITEMS && new Set(values.filter((value) => value !== undefined).map(String)).size === 1) continue;
     const name = fieldName(selector.split(".").pop(), classesOf(items[0]));
+    // A title says something: a rank ("1.") in a class of that name doesn't.
+    if (name === "title" && !values.some((value) => /\p{L}/u.test(value))) continue;
     if (name && add(name, el, selector, attr)) {
       taken.push(el);
       added++;
     }
   }
   // A link's text is the title only when nothing better names it.
-  if (!fields.title && link && textOf(link)) {
+  const named = Boolean(fields.title);
+  if (!named && link && textOf(link)) {
     const selector = link === first ? ":scope" : relative(link);
     if (selector) add("title", null, selector, "");
   }
-  return fields;
+  // A box of several records reads only the first link of the list inside it.
+  const boxed = link && link !== first && [...ancestors(link, first)].some((above) => above.name === "li" || above.name === "tr");
+  return { fields, named, boxed };
+}
+
+// The selector that finds the group and a few more like it (posts with one more class), each with the
+// group's name and link; none when it finds something else too, such as a wrapper of the items.
+function widerSelector(doc, els, key, fields, baseUrl) {
+  if (!fields.title || !fields.url) return undefined;
+  const own = new Set(els);
+  const around = new Set(els.flatMap((el) => [...ancestors(el)]));
+  const alike = (el) => !around.has(el) && inMenu(el) === inMenu(els[0]) && readField(el, fields.title, baseUrl) && readField(el, fields.url, baseUrl);
+  return selectorsOf(els[0], key).find((selector) => {
+    const found = selectAll(doc, selector);
+    const extra = found.filter((el) => !own.has(el));
+    return found.length <= els.length * MAX_WIDER && found.length - extra.length === els.length && extra.every(alike);
+  });
 }
 
 function listExtract(doc, group, baseUrl) {
   const mostRead = (els) => (spec) => els.filter((el) => readField(el, spec, baseUrl) !== undefined).length * 5 >= els.length * 4;
-  const pairs = siblingPairs(group.els);
+  const pairs = siblingPairs(doc, group.els);
   if (pairs) {
     // One record per head (dt); the body's (dd) fields read through `+ dd`.
     const records = groupSelector(doc, pairs.heads, keyOf(pairs.heads[0]));
-    if (!records) return undefined;
     const head = itemFields(pairs.heads, { check: mostRead(pairs.heads) });
     const body = itemFields(pairs.bodies, { check: mostRead(pairs.heads), prefix: `+ ${pairs.body} ` });
     // The body's text names the record (its title over the head's link text); the head's link is its url and id.
-    const fields = { ...head, ...body, ...Object.fromEntries(Object.entries(head).filter(([name]) => name === "url" || name === "id")) };
-    return Object.keys(fields).length ? { extract: { records, fields }, count: pairs.heads.length } : undefined;
+    const kept = Object.entries(head.fields).filter(([name]) => name === "url" || name === "id" || (name === "title" && !body.named));
+    const fields = { ...head.fields, ...body.fields, ...Object.fromEntries(kept) };
+    if (records && Object.keys(fields).length) return { extract: { records, fields }, count: pairs.heads.length, weight: PAIR_WEIGHT * weightOf(fields, head.fields.url ? head.boxed : body.boxed) };
   }
-  const records = groupSelector(doc, group.els, group.key);
-  if (!records) return undefined;
-  const fields = itemFields(group.els, { check: mostRead(group.els) });
-  return Object.keys(fields).length ? { extract: { records, fields }, count: group.els.length } : undefined;
+  const { fields, boxed } = itemFields(group.els, { check: mostRead(group.els) });
+  const records = groupSelector(doc, group.els, group.key) || widerSelector(doc, group.els, group.key, fields, baseUrl);
+  return records && Object.keys(fields).length ? { extract: { records, fields }, count: selectAll(doc, records).length, weight: weightOf(fields, boxed) } : undefined;
 }
 
 // --- HTML detail
@@ -426,7 +571,8 @@ function inferEmbedded(doc, body) {
 
 /**
  * The extract for a response ({ body, contentType, url }): { extract, count }, count null for one
- * record; undefined when it holds none. `detail` when the URL names one item.
+ * record; undefined when it holds none. `detail` when the URL names one item. `doubt` marks a pick
+ * that may not be what was meant: "menu" (a list from the site's menus) or "page" (no list found).
  */
 function inferResponse(response, { detail = false } = {}) {
   const body = response.body;
@@ -434,11 +580,10 @@ function inferResponse(response, { detail = false } = {}) {
     try { return inferJson(JSON.parse(body)); } catch {}
   }
   const doc = parseDocument(body);
-  const group = detail ? undefined : bestGroup(doc);
-  let html = group && listExtract(doc, group, response.url);
+  let html = detail ? undefined : bestList(doc, response.url);
   if (!html) {
     const fields = detailFields(doc);
-    if (Object.keys(fields).length) html = { extract: { fields }, count: null };
+    if (Object.keys(fields).length) html = { extract: { fields }, count: null, ...(detail ? {} : { doubt: "page" }) };
   }
   const embedded = inferEmbedded(doc, body);
   if (!embedded || (html && (detail || (embedded.count ?? 1) < Math.max(MIN_ITEMS, html.count ?? 1)))) return html;
