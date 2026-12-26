@@ -540,6 +540,88 @@ describe("op-infer", () => {
     expect(keyFields(found)).toEqual(["title", "url"]);
   });
 
+  // A page whose list sits in `depth` plain divs.
+  const nested = (depth: number, list: string) =>
+    `<html><body><h1>Shop</h1>${"<div>".repeat(depth)}${list}${"</div>".repeat(depth)}</body></html>`;
+  const times = (count: number, item: (n: number) => string) =>
+    Array.from({ length: count }, (_, index) => item(index + 1)).join("");
+  const cards = times(
+    10,
+    (n) =>
+      `<li class="card"><a class="name" href="/p/${n}">Mug ${n}</a><b class="price">$${n}</b></li>`,
+  );
+
+  it.each([5, 10])("reads a list inside %i plain divs, not the divs around it", (depth) => {
+    const products = infer(nested(depth, `<ul>${cards}</ul>`), "https://shop.example/");
+    expect(products).toMatchObject({ count: 10, extract: { records: "li.card" } });
+    expect(products.read[9]).toMatchObject({ url: "https://shop.example/p/10", price: "$10" });
+
+    const links = infer(
+      nested(
+        depth,
+        times(30, (n) => `<a href="/l/${n}">Link ${n}</a>`),
+      ),
+      "https://shop.example/",
+    );
+    expect(links).toMatchObject({ count: 30, extract: { records: "div > a" } });
+
+    // The items are plain divs too, so only their path tells them from the wrappers.
+    const rows = infer(
+      nested(
+        depth,
+        times(30, (n) => `<div><a href="/r/${n}">Row ${n}</a><i>new</i></div>`),
+      ),
+      "https://shop.example/",
+    );
+    expect(rows.count).toBe(30);
+    expect(rows.read[0]).toEqual({ url: "https://shop.example/r/1", title: "Row 1" });
+  });
+
+  it("reads a blog's posts, not the menu whose grids sit inside each other's plain divs", () => {
+    const link = (n: number) => `<a href="/m/${n}"><b>Tool ${n}</b><i>About tool ${n}</i></a>`;
+    const column = `<div>${times(2, link)}</div>`;
+    const menu = `<div class="grid"><div><div class="grid">${column}${column}</div></div></div>`;
+    const post = (n: number) =>
+      `<a class="post" href="/blog/${n}"><h2>Post ${n}</h2><p class="date">May ${n}</p></a>`;
+    const page = `<html><body><h1>Blog</h1><nav>${menu.repeat(3)}</nav><main>${times(13, post)}</main></body></html>`;
+    const found = infer(page, "https://blog.example/");
+    expect(found).toMatchObject({ count: 13, extract: { records: "a.post" } });
+    expect(found.read[12]).toEqual({
+      title: "Post 13",
+      url: "https://blog.example/blog/13",
+      date: "May 13",
+    });
+  });
+
+  it("keeps every comment of a thread and every node of a tree, replies inside them included", () => {
+    const nav = `<nav>${times(40, (n) => `<a class="tab" href="/t/${n}">Tab ${n}</a>`)}</nav>`;
+    const own = (n: number) =>
+      `<a class="who" href="/u/${n}">user${n}</a><p class="said">Reply ${n}</p>`;
+    // Each comment holds one reply, eight deep.
+    let thread = "";
+    for (let n = 8; n > 0; n--) {
+      thread = `<div class="comment">${own(n)}${thread}</div>`;
+    }
+    const comments = infer(`<html><body>${nav}${thread}</body></html>`, "https://forum.example/");
+    expect(comments).toMatchObject({ count: 8, extract: { records: "div.comment" } });
+    expect(comments.read[7]).toMatchObject({ url: "https://forum.example/u/8", said: "Reply 8" });
+
+    let tree = "";
+    for (let n = 8; n > 0; n--) {
+      tree = `<li>${own(n)}${tree && `<ul>${tree}</ul>`}</li>`;
+    }
+    const nodes = infer(
+      `<html><body>${nav}<ul>${tree}</ul></body></html>`,
+      "https://docs.example/",
+    );
+    expect(nodes).toMatchObject({ count: 8, extract: { records: "ul > li" } });
+  });
+
+  it("reads a list 2,000 elements deep in seconds", () => {
+    const found = infer(nested(2000, `<ul>${cards}</ul>`), "https://shop.example/");
+    expect(found).toMatchObject({ count: 10, extract: { records: "li.card" } });
+  });
+
   it("reads an arXiv abstract page from its citation meta tags and own heading", () => {
     const found = infer(arxivAbs, "https://arxiv.org/abs/2101.10010", { detail: true });
     expect(found.extract.fields).toMatchObject({

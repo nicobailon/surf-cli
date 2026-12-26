@@ -11,6 +11,7 @@ const { readResponse } = require("./op-extract.cjs");
 const MIN_ITEMS = 3;
 const MAX_CLASS_FIELDS = 6;
 const MAX_JSON_FIELDS = 8;
+const MAX_PATH = 20;
 const SKIP_TAGS = new Set(["html", "head", "body", "script", "style", "meta", "link", "br", "img", "svg", "path", "noscript", "template"]);
 // A JSON key a path and a field name can both take.
 const KEY = /^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -82,8 +83,7 @@ function inferJson(value) {
 
 // --- HTML lists
 
-const holdsKey = (el) => (el.name === "a" && el.attribs.href) || idOf(el) || Object.keys(el.attribs).some((name) => /^data-.*id$/.test(name)) || selectAll(el, "a[href]").length > 0;
-const richness = (el) => Math.min(12, findAll((node) => ownText(node) !== "", [el]).length);
+const holdsKey = ({ el, links }) => (el.name === "a" && el.attribs.href) || idOf(el) || Object.keys(el.attribs).some((name) => /^data-.*id$/.test(name)) || links > 0;
 
 function keyOf(el) {
   const classes = classesOf(el).sort();
@@ -100,28 +100,89 @@ function groupSelector(doc, els, key) {
   return options.find((selector) => { const found = selectAll(doc, selector); return found.length === els.length && els.every((el) => found.includes(el)); });
 }
 
-function bestGroup(doc) {
+// The document's elements by keyOf, in document order, each with what it holds: `texts` (elements
+// with text of their own) and `links`; `nested`, how many of its group it holds directly; and
+// `own`, the texts and textless links outside those. One walk, whatever the depth.
+function groupsOf(doc) {
   const groups = new Map();
-  for (const el of findAll((node) => !SKIP_TAGS.has(node.name), doc.children)) {
-    if ([...ancestors(el)].some((above) => above.name === "head")) continue;
-    const key = keyOf(el);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(el);
+  const innermost = new Map();
+  const start = (el, nodes) => ({ el, nodes, at: 0, texts: 0, links: 0, reads: 0, nested: 0, nestedReads: 0 });
+  const stack = [start(undefined, doc.children)];
+  for (let held = stack[0]; held; held = stack.at(-1)) {
+    const el = held.nodes[held.at++];
+    if (el) {
+      if (!el.attribs || el.name === "head") continue;
+      const inner = start(el, el.children);
+      stack.push(inner);
+      if (SKIP_TAGS.has(el.name)) continue;
+      inner.key = keyOf(el);
+      if (!groups.has(inner.key)) groups.set(inner.key, []);
+      groups.get(inner.key).push(inner);
+      inner.outer = innermost.get(inner.key);
+      innermost.set(inner.key, inner);
+      continue;
+    }
+    stack.pop();
+    const above = stack.at(-1);
+    if (!above) break;
+    const link = held.el.name === "a" && held.el.attribs.href !== undefined;
+    if (ownText(held.el) !== "") {
+      held.texts++;
+      if (!SKIP_TAGS.has(held.el.name)) held.reads++;
+    }
+    if (link && held.reads === 0) held.reads = 1;
+    above.texts += held.texts;
+    above.reads += held.reads;
+    above.links += held.links + (link ? 1 : 0);
+    if (!held.key) continue;
+    held.own = held.reads - held.nestedReads;
+    innermost.set(held.key, held.outer);
+    if (held.outer) {
+      held.outer.nested++;
+      held.outer.nestedReads += held.reads;
+    }
   }
+  return groups;
+}
+
+// How much an item holds, up to 12. A plain div around a single other of its group is more likely a
+// wrapper than an item, so it counts only what it adds; a comment around its one reply counts whole.
+const richness = ({ el, texts, nested, own }) => Math.min(12, nested === 1 && el.name === "div" && classesOf(el).length === 0 ? own : texts);
+
+// The way down to an element by tag, from its nearest ancestor with an id or class, else from body.
+function pathTo(el) {
+  const path = [el.name];
+  for (const above of ancestors(el)) {
+    if (above.name === "html") break;
+    const [name] = classesOf(above);
+    path.unshift(idOf(above) ? `${above.name}#${idOf(above)}` : name ? `${above.name}.${name}` : above.name);
+    if (idOf(above) || name) break;
+  }
+  return path.length <= MAX_PATH ? [path.join(" > ")] : [];
+}
+
+function bestGroup(doc) {
   let best;
-  for (const [key, els] of groups) {
-    if (els.length < MIN_ITEMS || !els.every(holdsKey)) continue;
-    const sampled = els.slice(0, 20);
-    const score = (els.length * sampled.reduce((sum, el) => sum + richness(el), 0)) / sampled.length;
-    if (!best || score > best.score || (score === best.score && depthOf(els[0]) > depthOf(best.els[0]))) best = { key, els, score };
+  for (const [key, group] of groupsOf(doc)) {
+    // An element that only wraps others of its group is no item.
+    const items = group.filter(({ nested, own }) => nested === 0 || own > 0);
+    if (items.length < MIN_ITEMS || !items.every(holdsKey)) continue;
+    const sampled = items.slice(0, 20);
+    const score = (items.length * sampled.reduce((sum, item) => sum + richness(item), 0)) / sampled.length;
+    if (!best || score > best.score || (score === best.score && depthOf(items[0].el) > depthOf(best.items[0].el))) best = { key, group, items, score };
   }
-  return best;
+  if (!best) return undefined;
+  const els = best.items.map(({ el }) => el);
+  if (els.length === best.group.length) return { key: best.key, els };
+  // The wrappers match a plain item's key too, so its path tells them apart.
+  const key = [best.key, ...pathTo(els[0])].find((option) => groupSelector(doc, els, option));
+  return key ? { key, els } : { key: best.key, els: best.group.map(({ el }) => el) };
 }
 
 // The wrapper an item sits in when it adds no text (dd around div.meta).
 function outermost(el) {
   let node = el;
-  while (node.parent?.type === "tag" && textOf(node.parent) === textOf(el) && elementChildren(node.parent).length === 1) node = node.parent;
+  while (node.parent?.type === "tag" && node.parent.children.every((child) => child === node || (child.type !== "tag" && rawText(child).trim() === ""))) node = node.parent;
   return node;
 }
 
