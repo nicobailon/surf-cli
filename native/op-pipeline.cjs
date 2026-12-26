@@ -46,6 +46,12 @@ const NO_RECORDS = Symbol("no records");
 const MIN_DOCUMENT_SHARE = 0.5;
 const DOCUMENT_ONLY = "Chrome refused the debugger here (another extension's frame), so hook read the page's own HTML only; data the page loads afterwards (XHR/fetch) was not seen.";
 
+// A pick that passes its own test but may not be what the user meant (inferResponse's `doubt`).
+const DOUBTS = {
+  menu: "the best list hook found is one of the site's menus (navigation, header, footer or sidebar), not the page's own content; check its records before you use this op.",
+  page: "hook found no list in this page, so the op reads one record about the page itself. If you want a list, add --do steps that load it, or --match a part of the URL of the request that holds it.",
+};
+
 /** Chrome's refusal with `tail` after its message, keeping its code and details. */
 function refusal({ code, message, ...details }, tail) {
   return surfError(code, `${message} ${tail}`, details);
@@ -281,6 +287,7 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
     const submit = WRITE_VERB.test(goal) && !capture.after && !previous ? `; a form's POST is captured only when --do submits the form: --do 'type "…" --into "<css>" | click --selector "<css>"'` : "";
     if (!found) throw Object.assign(new Error(`found no records or fields in the response of ${sent.url}${submit}`), { [NO_RECORDS]: true });
     draft.extract = found.extract;
+    if (found.doubt) named.warnings.push(DOUBTS[found.doubt]);
     if (named.paging) draft.page = { into: named.paging.name, next: named.paging.next === "+count" ? `+${found.count ?? 1}` : named.paging.next };
     if (previous) keepNames(draft, previous);
     await context.sleep(GAP_MS);

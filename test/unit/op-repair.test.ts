@@ -79,7 +79,7 @@ function setup(
   const repair = (extra: Record<string, unknown> = {}) =>
     runWithRepair({ run, playbook, op: loaded, args: today, ...context, ...extra });
   const saved = () => JSON.parse(fs.readFileSync(file, "utf8"));
-  return { cwd, file, captures, repair, saved };
+  return { cwd, file, captures, context, repair, saved };
 }
 
 describe("self-repair", () => {
@@ -251,6 +251,36 @@ describe("surf hook's rebuild line and saves", () => {
       /^test +not run: the --do steps sent it once;/m,
     );
     expect(await hookWrite(where, 1500, true)).toMatch(/^test +not run: the page sent it once;/m);
+  });
+
+  it.each([
+    [
+      "a menu",
+      "<body><nav><a class='m' href='/1'>One</a><a class='m' href='/2'>Two</a><a class='m' href='/3'>Three</a></nav></body>",
+      /^Warning: the best list hook found is one of the site's menus /m,
+    ],
+    [
+      "the page's title",
+      "<body><h1>Library</h1></body>",
+      /^Warning: hook found no list in this page, /m,
+    ],
+  ])("warns when the op reads only %s", async (_, body, warning) => {
+    const { context } = setup(listBooks, { status: 200, body });
+    const entry = {
+      ...writeCapture(1000).entries[0],
+      url: `https://shop.example/`,
+      responseBody: body,
+    };
+    const result = await makeOp({
+      capture: { pageUrl: entry.url, pageText: "", entries: [entry] },
+      goal: "library",
+      site: "shop",
+      op: "list",
+      dryRun: true,
+      ...context,
+    });
+    expect(result.status).toBe("dry-run");
+    expect(formatHook(result, []).stdout).toMatch(warning);
   });
 
   it("says when a replace overwrites an older .bak, in --dry-run too", async () => {
