@@ -508,7 +508,7 @@ describe("review round: names, truncation, XML, a resend, the picked line", () =
     const stopped = await hook(
       post(`<login><password>${pw}</password></login>`, "application/xml"),
       {
-        rerunSends: false,
+        recorded: true,
       },
     );
     expect(stopped.error).toMatch(/to save it as it is$/);

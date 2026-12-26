@@ -606,6 +606,19 @@ describe("op-infer", () => {
     expect(comments).toMatchObject({ count: 8, extract: { records: "div.comment" } });
     expect(comments.read[7]).toMatchObject({ url: "https://forum.example/u/8", said: "Reply 8" });
 
+    // The first comment's reply has a longer name than its own.
+    const say = (name: string, more = "") =>
+      `<div class="comment"><a class="who" href="/u/${name}">${name}</a><p class="said">Hi from ${name}</p>${more}</div>`;
+    const talk = say("al", say("alexandra")) + say("bo") + say("cy", say("di"));
+    const replies = infer(`<html><body>${talk}${nav}</body></html>`, "https://forum.example/");
+    expect(replies.read.map((comment: { url: string }) => comment.url.split("/u/")[1])).toEqual([
+      "al",
+      "alexandra",
+      "bo",
+      "cy",
+      "di",
+    ]);
+
     let tree = "";
     for (let n = 8; n > 0; n--) {
       tree = `<li>${own(n)}${tree && `<ul>${tree}</ul>`}</li>`;
@@ -623,6 +636,181 @@ describe("op-infer", () => {
     const menu = times(10, (n) => `<a class="tab" href="/t/${n}">Tab ${n}</a>`);
     const unlabelled = infer(`<html><body>${menu}${bare}</body></html>`, "https://docs.example/");
     expect(unlabelled).toMatchObject({ count: 16, extract: { records: "ul > li" } });
+  });
+
+  const shop = "https://shop.example/";
+  // Four rich items, fewer than the links of any menu below.
+  const mugs = times(
+    4,
+    (n) =>
+      `<li class="card"><h3><a href="/p/${n}">Mug ${n}</a></h3><b class="price">$${n}</b><i class="size">${n} cl</i></li>`,
+  );
+  const links = (count: number) =>
+    times(count, (n) => `<li><a class="entry" href="/m/${n}">Entry ${n}</a></li>`);
+
+  it.each([
+    ["nav", (list: string) => `<nav>${list}</nav>`],
+    ["footer", (list: string) => `<footer>${list}</footer>`],
+    ["aside", (list: string) => `<aside>${list}</aside>`],
+    [
+      "details",
+      (list: string) => `<details class="select-menu"><summary>Language</summary>${list}</details>`,
+    ],
+    ["role", (list: string) => `<div role="navigation">${list}</div>`],
+    ["class", (list: string) => `<div class="site-nav">${list}</div>`],
+    ["id", (list: string) => `<div id="mainSidebar">${list}</div>`],
+  ])("picks a page's own list over a longer menu, marked by its %s", (_, menu) => {
+    const list = `<ul>${links(200)}</ul>`;
+    const found = infer(`<body>${menu(list)}<main><ul>${mugs}</ul></main></body>`, shop);
+    expect(found).toMatchObject({ count: 4, extract: { records: "li.card" } });
+    expect(found.doubt).toBeUndefined();
+    expect(found.read[0]).toMatchObject({ title: "Mug 1", url: "https://shop.example/p/1" });
+  });
+
+  it("keeps a menu when the page has no other list, and marks the doubt", () => {
+    const found = infer(`<body><nav><ul>${links(9)}</ul></nav><p>Loading</p></body>`, shop);
+    expect(found).toMatchObject({ count: 9, extract: { records: "a.entry" }, doubt: "menu" });
+  });
+
+  const plain = `<div>${times(10, (n) => `<p><a href="/l/${n}">L${n}</a></p>`)}</div>`;
+  it.each([
+    ["a layout named after its sidebar", '<div id="content-sidebar-wrap">', "</div>"],
+    ["a layout with a sidebar's name first", '<div class="sidebar-layout">', "</div>"],
+    ["a tab named after its menu", '<div id="nav-home" role="tabpanel">', "</div>"],
+    ["a menu of real items in a details", '<details class="menu-section">', "</details>"],
+    [
+      "a main part named after its sidebar",
+      '<section class="right-sidebar" role="main">',
+      "</section>",
+    ],
+    ["an open details", "<details open><summary>Mugs</summary>", "</details>"],
+    ["a closed details", "<details><summary>Mugs</summary>", "</details>"],
+  ])("reads the page's own list inside %s", (_, before, after) => {
+    const found = infer(`<body>${before}<ul>${mugs}</ul>${after}${plain}</body>`, shop);
+    expect(found).toMatchObject({ count: 4, extract: { records: "li.card" } });
+    expect(found.doubt).toBeUndefined();
+  });
+
+  it.each(["name", "product-name"])(
+    "reads products named by a class called %s, linked by their picture",
+    (name) => {
+      const product = (n: number) =>
+        `<div class="card"><a href="/p/${n}"><img src="/${n}.jpg"></a><p class="${name}">Mug ${n}</p><p class="price">$${n}</p></div>`;
+      const found = infer(`<body>${times(6, product)}${plain}</body>`, shop);
+      expect(found).toMatchObject({ count: 6, extract: { records: "div.card" } });
+      expect(found.read[5]).toMatchObject({ [name.replace("-", "_")]: "Mug 6", price: "$6" });
+    },
+  );
+
+  it("ends soon on a large page with no group to read", () => {
+    const box = (n: number) =>
+      `<div class="g${n}">${times(5, (at) => `<p><a class="z${n}_${at}" href="/${n}/${at}">A</a> note</p>`)}<p class="k${n}">x</p></div>`;
+    const started = Date.now();
+    infer(
+      `<html><head><title>x</title><meta name="description" content="x"></head><body>${times(1500, box)}</body></html>`,
+      shop,
+    );
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("does not take a layout named after its sidebar for a menu", () => {
+    const found = infer(
+      `<body><div class="with-sidebar"><nav><ul>${links(200)}</ul></nav><main><ul>${mugs}</ul></main></div></body>`,
+      shop,
+    );
+    expect(found).toMatchObject({ count: 4, extract: { records: "li.card" } });
+  });
+
+  it("reads posts whose short selector also matches other links", () => {
+    // The posts are `div > a`, and so are the two links above them.
+    const post = (n: number) =>
+      `<div><a href="/post/${n}"><p class="when">May ${n}</p><p class="what">Post ${n}</p></a></div>`;
+    const found = infer(
+      `<body><div><a class="feed" href="/rss">RSS</a><a class="us" href="/about">About</a></div><section class="posts">${times(6, post)}</section></body>`,
+      shop,
+    );
+    expect(found.count).toBe(6);
+    expect(found.read[5]).toMatchObject({ url: "https://shop.example/post/6", what: "Post 6" });
+  });
+
+  it("tries the next group when no selector finds just the best one", () => {
+    // Each cell's font holds a link and a note; the fonts with a class hold only text.
+    const cell = (n: number) => `<td><font><a href="/e/${n}">Essay ${n}</a> (new)</font></td>`;
+    const found = infer(
+      `<body><table><tr><td><font class="big">Essays</font></td><td><font class="small">By year</font></td>${times(8, cell)}</tr></table></body>`,
+      shop,
+    );
+    expect(found.count).toBe(8);
+    expect(found.read[7]).toEqual({ url: "https://shop.example/e/8", title: "Essay 8" });
+  });
+
+  it("reads a record split over two table rows as one", () => {
+    // The second row holds more text than the first; the last record has no score.
+    const story = (n: number) => `<tr class="story" id="s${n}">
+      <td class="title"><i class="rank">${n}.</i></td>
+      <td class="title"><b class="line"><a href="/s/${n}">Story ${n}</a></b></td></tr>
+      <tr><td colspan="1"></td><td class="under"><span class="subline">${n < 6 ? `<b class="score">${n} points</b>` : ""}
+        by <a class="who" href="/u/${n}">user${n}</a> <i class="age">${n} hours ago</i> <a href="/s/${n}/talk">${n} comments</a></span></td></tr>
+      <tr class="gap"></tr>`;
+    const found = infer(`<body><table>${times(6, story)}</table></body>`, shop);
+    expect(found).toMatchObject({ count: 6, extract: { records: "tr.story" } });
+    expect(found.read[0]).toMatchObject({
+      id: "s1",
+      title: "Story 1",
+      url: "https://shop.example/s/1",
+      score: "1 points",
+      age: "1 hours ago",
+    });
+    expect(found.read[5]).toMatchObject({ title: "Story 6", age: "6 hours ago" });
+    expect(found.read[5].score).toBeUndefined();
+  });
+
+  it.each(["", ' class="first"'])(
+    "does not join rows that alternate between two classes%s",
+    (extra) => {
+      const row = (n: number) =>
+        `<tr class="${n % 2 ? "odd" : "even"}"><td${n === 1 ? extra : ""}><a href="/f/${n}">file${n}</a></td><td><span class="size">${n} KB</span></td><td>May ${n}</td></tr>`;
+      const found = infer(`<body><table>${times(30, row)}</table></body>`, shop);
+      expect(JSON.stringify(found.extract)).not.toContain("+ tr");
+      for (const file of found.read) {
+        expect(file.size).toBe(`${file.title.replace("file", "")} KB`);
+      }
+    },
+  );
+
+  it("reads the entries of a list boxed by letter, not the boxes", () => {
+    const letter = (n: number) =>
+      `<div class="letter"><h3>${String.fromCharCode(64 + n)}</h3><ul>${times(3, (at) => `<li><a href="/w/${n}/${at}">Word ${n}.${at}</a></li>`)}</ul></div>`;
+    const found = infer(`<body><h1>Words</h1>${times(8, letter)}</body>`, shop);
+    expect(found.count).toBe(24);
+    expect(found.read[23]).toEqual({ url: "https://shop.example/w/8/3", title: "Word 8.3" });
+  });
+
+  it("reads posts rather than their tags, and posts rather than the rows that hold two", () => {
+    const tags = (n: number) =>
+      times(13, (at) => `<a class="tag" href="/t/${n}-${at}">tag ${at}</a>`);
+    const post = (n: number, more = "") =>
+      `<article class="post"><h2><a href="/a/${n}">Post ${n}</a></h2><p class="by">Ada ${n}</p><p class="on">May ${n}</p>${more}</article>`;
+    const tagged = infer(`<body>${times(10, (n) => post(n, tags(n)))}</body>`, shop);
+    expect(tagged).toMatchObject({ count: 10, extract: { records: "article.post" } });
+
+    const pairs = times(5, (n) => `<div class="row">${post(2 * n - 1)}${post(2 * n)}</div>`);
+    const rows = infer(`<body>${pairs}</body>`, shop);
+    expect(rows).toMatchObject({ count: 10, extract: { records: "article.post" } });
+  });
+
+  it("reads every post when some have one more class, titled by the highest heading", () => {
+    const post = (n: number) =>
+      `<article class="post${n % 4 ? "" : " pinned"}"><h3 class="kind"><a href="/k/${n % 2}">Kind ${n % 2}</a></h3><h2 class="name"><a href="/a/${n}">Post ${n}</a></h2><p class="on">May ${n}</p></article>`;
+    const found = infer(`<body>${times(12, post)}</body>`, shop);
+    expect(found).toMatchObject({ count: 12, extract: { records: "article.post" } });
+    expect(found.read[3]).toMatchObject({ title: "Post 4", url: "https://shop.example/a/4" });
+  });
+
+  it("marks a page with no list, unless its URL names one item", () => {
+    const page = "<html><body><h1>Library</h1><p>Loading</p></body></html>";
+    expect(infer(page, shop)).toMatchObject({ count: null, doubt: "page" });
+    expect(infer(page, "https://shop.example/p/1000", { detail: true }).doubt).toBeUndefined();
   });
 
   it("reads a list 2,000 elements deep in seconds", () => {
