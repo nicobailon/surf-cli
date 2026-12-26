@@ -82,7 +82,7 @@ const HOST_VERSION = process.env.SURF_TEST_HOST_VERSION || require("../package.j
 const { classifyTool } = require("./tool-scope.cjs");
 const { fromExtensionError, surfError } = require("./surf-error.cjs");
 const { readExcludedSites } = require("./config.cjs");
-const { matchSite, urlHost } = require("./site-match.cjs");
+const { matchSite, urlHost, withScheme } = require("./site-match.cjs");
 const {
   DEFAULT_VIDEO_FPS,
   VideoRecorder,
@@ -1479,7 +1479,7 @@ async function createSessionBinding(request, identity, name, args, previous = nu
   if (args.tab === true && args.window === true) {
     throw surfError("session_mode_ambiguous", "Use either --window or --tab, not both.", { session: name });
   }
-  const url = args.url || previous?.lastUrl || "about:blank";
+  const url = withScheme(args.url) || previous?.lastUrl || "about:blank";
   const created = await requestExtensionOrThrow(request, "session.create", {
     type: "SESSION_CREATE_TARGET",
     name,

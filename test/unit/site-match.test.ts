@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-const { normalizeSiteHost, hostMatches, matchSite } = require("../../native/site-match.cjs");
+const {
+  normalizeSiteHost,
+  hostMatches,
+  matchSite,
+  withScheme,
+} = require("../../native/site-match.cjs");
+const { mapToolToMessage } = require("../../native/host-helpers.cjs");
 
 describe("site-match", () => {
   it("normalizes a host, a URL or a wildcard to one lower-case host name", () => {
@@ -57,5 +63,58 @@ describe("site-match", () => {
     expect(matchSite("chrome://settings", sites)).toBeNull();
     expect(matchSite(undefined, sites)).toBeNull();
     expect(matchSite("https://mybank.com/", [])).toBeNull();
+  });
+});
+
+describe("a URL typed without a scheme", () => {
+  it.each([
+    // As Chrome's address bar: https, but http for an IP address, a local name or a given port.
+    ["example.com", "https://example.com"],
+    ["example.com/a:b?u=http://x.test", "https://example.com/a:b?u=http://x.test"],
+    ["  www.example.com/a#b ", "https://www.example.com/a#b"],
+    ["//cdn.example.com/a.js", "https://cdn.example.com/a.js"],
+    ["example.com:8443/x", "http://example.com:8443/x"],
+    ["example.com:80", "https://example.com:80"],
+    ["127.0.0.1:50604/404", "http://127.0.0.1:50604/404"],
+    ["192.168.1.1", "http://192.168.1.1"],
+    ["[::1]:3000/", "http://[::1]:3000/"],
+    ["localhost", "http://localhost"],
+    ["localhost:3000/export.csv", "http://localhost:3000/export.csv"],
+    ["app.localhost/x", "http://app.localhost/x"],
+    ["printer/status", "http://printer/status"],
+    ["nas.local", "http://nas.local"],
+    ["/tmp/report.html", "file:///tmp/report.html"],
+  ])("%s opens %s", (typed, opened) => {
+    expect(withScheme(typed)).toBe(opened);
+  });
+
+  it.each([
+    "https://example.com/a",
+    "HTTP://example.com",
+    "about:blank",
+    "data:text/html,<p>hi</p>",
+    "data:,1",
+    "file:///tmp/a.html",
+    "chrome://version",
+    "chrome-extension://abc/page.html",
+    "view-source:https://example.com",
+    "",
+    undefined,
+  ])("leaves %s as it is", (url) => {
+    expect(withScheme(url)).toBe(url);
+  });
+
+  it("gets its scheme in every command that opens it", () => {
+    const url = "127.0.0.1:8080/a";
+    const opened = `http://${url}`;
+    expect(mapToolToMessage("navigate", { url }, 1).url).toBe(opened);
+    expect(mapToolToMessage("tab.new", { url }).url).toBe(opened);
+    expect(mapToolToMessage("tab.new", { urls: [url, "example.com"] }).urls).toEqual([
+      opened,
+      "https://example.com",
+    ]);
+    expect(mapToolToMessage("window.new", { url }).url).toBe(opened);
+    expect(mapToolToMessage("health", { url }).url).toBe(opened);
+    expect(mapToolToMessage("smoke", { urls: [url] }).urls).toEqual([opened]);
   });
 });

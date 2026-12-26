@@ -59,4 +59,21 @@ function matchSite(url, hosts) {
   return hosts.find((pattern) => hostMatches(host, pattern)) ?? null;
 }
 
-module.exports = { normalizeSiteHost, hostMatches, matchSite, urlHost };
+// Hosts Chrome's address bar opens over http: an IP address, a name without a dot and local names.
+const LOCAL_HOST = /^\[|^\d+(\.\d+){3}$|^[^.]+$|\.(localhost|local|internal|test|lan|home\.arpa)$/;
+
+/**
+ * A URL as Chrome's address bar completes it: https:// before a host, http:// before a local one or
+ * one with a port, file:// before a path. Extension APIs read "example.com" as a file of the
+ * extension's own. A URL with a scheme (about:, data:, chrome:) stays as it is.
+ */
+function withScheme(input) {
+  if (typeof input !== "string") return input;
+  const text = input.trim().replace(/^\/\//, "");
+  if (!text || (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:]+:\d+([/?#]|$)/.test(text))) return input;
+  if (text.startsWith("/")) return `file://${text}`;
+  const parsed = URL.canParse(`http://${text}`) ? new URL(`http://${text}`) : null;
+  return `${parsed && (parsed.port || LOCAL_HOST.test(parsed.hostname)) ? "http" : "https"}://${text}`;
+}
+
+module.exports = { normalizeSiteHost, hostMatches, matchSite, urlHost, withScheme };
