@@ -164,8 +164,8 @@ function pathTo(el) {
 function bestGroup(doc) {
   let best;
   for (const [key, group] of groupsOf(doc)) {
-    // An element that only wraps others of its group is no item.
-    const items = group.filter(({ nested, own }) => nested === 0 || own > 0);
+    // An element that only wraps others of its group is no item, but an <li> always is one.
+    const items = group.filter(({ el, nested, own }) => nested === 0 || own > 0 || el.name === "li");
     if (items.length < MIN_ITEMS || !items.every(holdsKey)) continue;
     const sampled = items.slice(0, 20);
     const score = (items.length * sampled.reduce((sum, item) => sum + richness(item), 0)) / sampled.length;

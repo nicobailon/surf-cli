@@ -615,6 +615,14 @@ describe("op-infer", () => {
       "https://docs.example/",
     );
     expect(nodes).toMatchObject({ count: 8, extract: { records: "ul > li" } });
+
+    // Branches with no label of their own: each <li> holds only the list below it.
+    const leaves = (at: number) =>
+      `<ul>${times(3, (n) => `<li><a href="/n/${at}/${n}">Node ${at}.${n}</a></li>`)}</ul>`;
+    const bare = `<ul>${times(4, (n) => `<li>${leaves(n)}</li>`)}</ul>`;
+    const menu = times(10, (n) => `<a class="tab" href="/t/${n}">Tab ${n}</a>`);
+    const unlabelled = infer(`<html><body>${menu}${bare}</body></html>`, "https://docs.example/");
+    expect(unlabelled).toMatchObject({ count: 16, extract: { records: "ul > li" } });
   });
 
   it("reads a list 2,000 elements deep in seconds", () => {
