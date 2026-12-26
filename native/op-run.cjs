@@ -139,7 +139,10 @@ function preparePage(via, context, { args, url, steps }) {
       await context.markDispatched();
       let response = await evaluate(context, requestScript(request));
       if (response?.elsewhere) {
-        await openPage(context, `${new URL(request.url).origin}/`, []);
+        // The script sent nothing, so a site that doesn't open leaves the write unsent too.
+        await openPage(context, `${new URL(request.url).origin}/`, []).catch((error) => {
+          throw Object.assign(error, { notSent: true });
+        });
         response = await evaluate(context, requestScript(request));
       }
       // The script sends nothing from another origin, so the write is known not to be sent.

@@ -912,9 +912,13 @@ async function captureFullPage(tabId: number, maxHeight: number): Promise<{ base
 interface PendingNavigation {
   startedAt: number;
   requested: string;
+  /** The document of the page it leaves, whose own load can still fail before the commit. */
+  leaves?: string;
   /** Chrome has reported its start, which comes after the error of any navigation it cancelled. */
   started?: boolean;
   committed?: { documentId?: string };
+  /** It ended without a page: a download, an empty answer (204), or a data: URL Chrome blocked. */
+  aborted?: boolean;
   finish: (error?: Error) => void;
 }
 const pendingNavigations = new Map<number, PendingNavigation>();
@@ -930,16 +934,17 @@ function pendingNavigationFor(details: { tabId: number; frameId: number; timeSta
 }
 
 /** Waits for the tab's next navigation, ending the wait of one before it; at most 30 s. */
-function startNavigationWait(tabId: number, requested: string): PendingNavigation & { done: Promise<void> } {
+function startNavigationWait(tabId: number, requested: string, leaves?: string): PendingNavigation & { done: Promise<void> } {
   pendingNavigations.get(tabId)?.finish();
   let settle!: (error?: Error) => void;
   const done = new Promise<void>((resolve, reject) => {
     settle = (error) => (error ? reject(error) : resolve());
   });
   const timer = setTimeout(() => navigation.finish(), 30000);
-  const navigation = {
+  const navigation: PendingNavigation & { done: Promise<void> } = {
     startedAt: Date.now(),
     requested,
+    leaves,
     done,
     finish: (error?: Error) => {
       if (pendingNavigations.get(tabId) === navigation) pendingNavigations.delete(tabId);
@@ -987,18 +992,30 @@ chrome.webNavigation.onCompleted.addListener((details) => {
   }
 });
 
-// Chrome's own error page (a failed load, or an error status with an empty body) reports here, and so
-// does a download or an empty answer (204), as net::ERR_ABORTED. An abort can also be another load's: of
-// a navigation this one cancelled, reported before this one starts, or of the page it leaves, still
-// loading until the commit. That one names the page's document; a navigation that made none has an
+/** Names the URL without its query, fragment and credentials: the message goes to logs too. */
+function loadError(url: string, error: string): Error {
+  const shown = new URL(url);
+  shown.search = shown.hash = shown.username = shown.password = "";
+  return new Error(`${shown.href} failed to load (${error})`);
+}
+
+// Chrome's own error page reports here, for a failed load or for an error status with an empty body,
+// which the server did answer. So does a page cut off after its commit, which the tab shows. A download,
+// an empty answer (204) and a blocked data: URL report as net::ERR_ABORTED. An abort can also be another
+// load's: of a navigation this one cancelled, reported before this one starts, or of the page it leaves,
+// still loading until the commit. That one names the page's document; a navigation that made none has an
 // all-zero ID. The URL can't tell them apart: after a redirect it is the last one.
 chrome.webNavigation.onErrorOccurred.addListener((details) => {
   const pending = pendingNavigationFor(details);
   if (!pending) return;
-  const { error, documentId } = details;
+  const { error, documentId, url } = details;
+  if (documentId && documentId === pending.leaves) return;
   const leftPage = /[^0]/.test(documentId ?? "") && documentId !== pending.committed?.documentId;
   if (error === "net::ERR_ABORTED" && (!pending.started || leftPage)) return;
-  pending.finish();
+  pending.aborted = error === "net::ERR_ABORTED" && !pending.committed;
+  const loaded = pending.committed && pending.committed.documentId === documentId;
+  const failed = !loaded && !["net::ERR_ABORTED", "net::ERR_HTTP_RESPONSE_CODE_FAILURE"].includes(error);
+  pending.finish(failed ? loadError(url, error) : undefined);
 });
 
 // The page's own URL with its fragment, or another fragment, loads no new document: Chrome reports
@@ -1702,11 +1719,22 @@ export async function handleMessage(
         }, { frameId: getFrameIdForTab(tabId, message) });
       }
 
-      const navigation = startNavigationWait(tabId, message.url);
+      const left = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
+      const navigation = startNavigationWait(tabId, message.url, left?.documentId);
       chrome.tabs.update(tabId, { url: message.url }).catch((error) => navigation.finish(error));
       await navigation.done;
 
       await new Promise(resolve => setTimeout(resolve, 500));
+
+      // Chrome lets an extension open a data: URL only as a new tab's first page. It blocks it here with
+      // the event a download has, and a data: URL can be a download too.
+      if (navigation.aborted && /^\s*data:/i.test(message.url)) {
+        const startedAfter = new Date(navigation.startedAt).toISOString();
+        const downloads = await chrome.downloads.search({ startedAfter });
+        if (!downloads.some((download) => download.url.startsWith("data:"))) {
+          throw new Error("Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>).");
+        }
+      }
 
       return { success: true };
     }

@@ -217,6 +217,31 @@ describe("runOp", () => {
     });
   });
 
+  it("knows a write was not sent when the op's site doesn't load", async () => {
+    const tab = fakeTab(() => ({ elsewhere: "https://example.test" }));
+    const executeTool = async (tool: string, args: Record<string, unknown>) => {
+      if (tool === "navigate") {
+        throw new Error("https://shop.test/ failed to load (net::ERR_NAME_NOT_RESOLVED)");
+      }
+      return tab.executeTool(tool, args);
+    };
+    const statuses: string[] = [];
+    const order = {
+      id: "order",
+      effect: "write",
+      request: { method: "POST", url: "https://shop.test/order", body: "item=2101" },
+    };
+    await expect(
+      run(order, tab, {
+        executeTool,
+        guard: async () => ({
+          afterDispatch: ({ status }: { status: string }) => statuses.push(status),
+        }),
+      }),
+    ).rejects.toThrow(/https:\/\/shop\.test\/ failed to load \(net::ERR_NAME_NOT_RESOLVED\)/);
+    expect(statuses).toEqual(["not_dispatched"]);
+  });
+
   it("falls to the page when the request fails expect, and runs the steps", async () => {
     const tab = fakeTab(() => ({ body: "<html><body>blocked</body></html>" }), {
       url: "https://quotes.toscrape.com/js/",
