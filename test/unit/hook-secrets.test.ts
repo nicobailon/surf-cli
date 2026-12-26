@@ -514,6 +514,52 @@ describe("review round: names, truncation, XML, a resend, the picked line", () =
     expect(stopped.error).toMatch(/to save it as it is$/);
   });
 
+  describe("a secret inside a path segment", () => {
+    // Runs surf hook on `template`, whose inputs had the values in `samples`.
+    const reset = async (template: string, samples: Record<string, string>) => {
+      const url = renderRequest({ url: template }, { args: samples, env: {} }).url;
+      const entry = { ...post("ok=1", "application/x-www-form-urlencoded"), url };
+      const made = await hook(entry, {
+        match: "/reset/",
+        capture: { pageUrl: page.url, pageText: "order", after: 2000, entries: [page, entry] },
+        template,
+        samples,
+      });
+      return { ...made, saved: JSON.parse(fs.readFileSync(made.file, "utf8")) };
+    };
+    const send = (made: Record<string, any>, args: Record<string, string>) => {
+      const { reserveReceipt } = require("../../native/playbook-receipts.cjs");
+      const { resolveArgs } = require("../../native/playbook-runtime.cjs");
+      const { validateOp } = require("../../native/playbooks.cjs");
+      const op = validateOp(made.saved, { origins: [] });
+      return reserveReceipt({ playbookId: made.playbook, op, args: resolveArgs(op, args) });
+    };
+
+    it.each([
+      ["after literal text", "https://httpbin.org/reset/t-{{token}}", {}],
+      [
+        "next to an input with an example",
+        "https://httpbin.org/reset/{{user}}-{{token}}.x",
+        { user: "a.b c" },
+      ],
+    ])("counts the send toward the write guard, %s", async (_, template, others) => {
+      const made = await reset(template, { ...others, token });
+      expect(made.saved.request.url).toBe(template);
+      expect(made.saved.args.token).toEqual({ required: true });
+      expect(made.warnings).toEqual([]);
+      expect(() => send(made, { ...others, token })).toThrow(/write blocked by verified receipt/);
+      expect(send(made, { ...others, token: `${token}-other` })).toBeTruthy();
+    });
+
+    it("says the send is not counted when two secrets share the segment", async () => {
+      const made = await reset("https://httpbin.org/reset/{{token}}-{{password}}", {
+        token,
+        password,
+      });
+      expect(made.warnings).toEqual([expect.stringContaining("not counted by the write guard")]);
+    });
+  });
+
   it("prints no secret surf scrubbed from the op on the picked line", async () => {
     const entry = {
       ...post(`custname=Ada&p=${pw}`, "text/plain"),
