@@ -4855,15 +4855,21 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
     release();
     return result;
   }
+  // A dialog the page opens while it settles blocks it too, so it ends the wait.
+  return { ...result, ...(await returnOnNativeDialog(tabId, false, () => endPageChanges(tabId, frameId, token, begin.url, capMs))) };
+}
+
+// What the page changed since BEGIN, once it settles, as `{ pageChanges }`; {} without a report.
+async function endPageChanges(tabId: number, frameId: number, token: string, from: string, capMs: number): Promise<{ pageChanges?: PageChanges }> {
   // The settle wait, like the page's, counts from the end of the action.
   const endedAt = Date.now();
   const remainingMs = () => Math.max(0, endedAt + capMs - Date.now());
   const end = await answerWithin(
-    send({ type: "END_PAGE_CHANGES", token, capMs }),
+    sendToContent(tabId, { type: "END_PAGE_CHANGES", token, capMs }, { frameId }),
     remainingMs() + PAGE_CHANGES_END_GRACE_MS,
   );
-  if (end === TIMED_OUT) return result;
-  if (end !== FAILED && end?.error !== "unknown_token") return end?.settle ? { ...result, pageChanges: end } : result;
+  if (end === TIMED_OUT) return {};
+  if (end !== FAILED && end?.error !== "unknown_token") return end?.settle ? { pageChanges: end } : {};
 
   try {
     let to: string;
@@ -4876,19 +4882,19 @@ async function runWithPageChanges(tabId: number, msg: any, run: () => Promise<an
       title = tab.title ?? "";
     } else {
       const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
-      if (!frame) return result;
+      if (!frame) return {};
       to = frame.url;
     }
     const pageChanges: PageChanges = {
       settle: { state: loaded ? "settled" : "unsettled", ms: Date.now() - endedAt },
-      navigated: { from: begin.url, to, title },
+      navigated: { from, to, title },
       changes: [],
       text: [],
       omitted: 0,
     };
-    return { ...result, pageChanges };
+    return { pageChanges };
   } catch {
-    return result;
+    return {};
   }
 }
 

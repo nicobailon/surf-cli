@@ -210,7 +210,8 @@ function fixturePages(request, { crossOriginBase }) {
     return `<!doctype html><html><head><title>Native dialog fixture</title></head>
 <body><main><button id="alert" onclick="alert('hi')">Alert</button>
 <button id="confirm" onclick="document.querySelector('#answer').textContent = confirm('Sure?') ? 'yes' : 'no'">Confirm</button>
-<p id="answer">none</p></main></body></html>`;
+<p id="answer">none</p>
+<button id="late" onclick="setTimeout(() => alert('late'), 200)">Late alert</button></main></body></html>`;
   }
   if (url.pathname === "/upload") {
     return `<!doctype html><html><head><title>Upload fixture</title>
@@ -1584,6 +1585,13 @@ setInterval(() => {}, 60_000);
       throw new Error("dialog.accept did not close the alert");
     }
   }
+  // The page opens this one after the click has returned, while surf waits for it to settle (#581).
+  const lateClickAt = Date.now();
+  const late = await runSurf("click", "--selector", "#late", "--tab-id", cdpDialogTab, "--no-screenshot");
+  if (late.trim() !== `OK\n${nativeDialogNotice("alert", "late")}` || Date.now() - lateClickAt > 5_000) {
+    throw new Error(`a dialog opened during the settle wait was not reported at once (${Date.now() - lateClickAt} ms): ${late}`);
+  }
+  await runSurf("dialog.accept", "--tab-id", cdpDialogTab, "--no-screenshot");
   await runSurf("tab.close", "--id", cdpDialogTab, "--json");
   // Content-script click (ref) on a tab no command has attached the debugger to yet.
   const refDialogTab = String(tabIdFromOutput(await runSurf("tab.new", `${baseUrl}/native-dialog`)));

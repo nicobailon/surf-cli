@@ -70,4 +70,48 @@ describe("actions that open a native JS dialog", () => {
       nativeDialog: { type: "prompt", message: "Name?", defaultPrompt: "Ada" },
     });
   });
+
+  // The click has returned; the page opens the dialog later, from a timer or a fetch callback.
+  it.each([
+    ["the page settles", { ok: true, url: "https://example.test/", title: "Example" }, never],
+    [
+      "the page it navigated to loads",
+      { ok: true, url: "https://example.test/", title: "Example" },
+      async () => ({ error: "unknown_token" }),
+    ],
+  ])("returns once a dialog opens while %s", async (_when, begin, end) => {
+    const { chrome, dispatch, openDialog } = await loadDispatcher();
+    chrome.tabs.sendMessage.mockImplementation(async (_tabId: number, message: any) =>
+      message.type === "BEGIN_PAGE_CHANGES" ? begin : end(),
+    );
+    // Chrome answers no script while the page is loading into its dialog.
+    chrome.debugger.sendCommand.mockImplementation(async (_target: unknown, method: string) =>
+      method === "Runtime.evaluate" ? never() : {},
+    );
+
+    const result = dispatch({
+      type: "EXECUTE_CLICK",
+      tabId: 7,
+      x: 10,
+      y: 20,
+      pageChanges: { settleMs: 400 },
+    });
+    await vi.waitFor(() =>
+      expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ type: "END_PAGE_CHANGES", capMs: 400 }),
+        expect.anything(),
+      ),
+    );
+    openDialog(7, { type: "confirm", message: "Discard changes?", defaultPrompt: "" });
+
+    const outcome = await Promise.race([
+      result,
+      new Promise((resolve) => setTimeout(() => resolve("still waiting"), 1000)),
+    ]);
+    expect(outcome).toMatchObject({
+      success: true,
+      nativeDialog: { type: "confirm", message: "Discard changes?" },
+    });
+  });
 });

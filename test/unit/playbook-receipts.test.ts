@@ -177,4 +177,31 @@ describe("playbook write receipts", () => {
     expect(send({ name: "Dee" }, later + 5 * 60_000)).toBeTruthy();
     expect(fs.readFileSync(after.path, "utf8")).not.toContain("Ada");
   });
+
+  it("an attempt that sent nothing doesn't hide the send before it", () => {
+    const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
+    roots.push(path.dirname(root));
+    const { validateOp } = require("../../native/playbooks.cjs");
+    const op = validateOp(
+      { id: "order", args: { name: {} }, request: { method: "POST", url: "https://a.test/post" } },
+      {},
+    );
+    const attempt = (name: string, now: number, extra = {}) =>
+      receipts.reserveReceipt({ playbookId: "shop", op, args: { name }, now, root, ...extra });
+    const t0 = Date.parse("2026-11-18T10:00:00Z");
+    // Sent, then a --repeat run whose tab never reached the site.
+    receipts.updateReceipt(attempt("Ada", t0), "verified", {}, root);
+    const unsent = attempt("Ada", t0 + 10_000, { repeat: true });
+    receipts.updateReceipt(unsent, "not_dispatched", {}, root);
+    expect(() => attempt("Ada", t0 + 60_000)).toThrow(/blocked by verified receipt .*1 min ago/);
+    expect(attempt("Ada", t0 + 5 * 60_000)).toBeTruthy();
+
+    // The same after a send whose outcome is unknown: blocked until --repeat, however old.
+    const unknown = attempt("Bob", t0);
+    receipts.updateReceipt(unknown, "indeterminate", { error: "tab closed" }, root);
+    const unsentToo = attempt("Bob", t0 + 10_000, { repeat: true });
+    receipts.updateReceipt(unsentToo, "not_dispatched", {}, root);
+    expect(() => attempt("Bob", t0 + 60 * 60_000)).toThrow(/outcome is unknown/);
+    expect(attempt("Bob", t0 + 60 * 60_000, { repeat: true })).toBeTruthy();
+  });
 });
