@@ -169,15 +169,21 @@ function pathTo(el) {
 const MENU_TAGS = new Set(["nav", "header", "footer", "menu", "aside"]);
 const MENU_ROLES = new Set(["navigation", "menu", "menubar", "banner", "contentinfo", "complementary"]);
 const MENU_NAMES = new Set(["nav", "navbar", "navigation", "sidebar", "footer", "breadcrumb", "breadcrumbs"]);
-const namesMenu = (name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/).some((word) => MENU_NAMES.has(word));
-// A layout named after its sidebar holds the page's main part too.
-const holdsMain = (el) => domUtils().existsOne((node) => node.name === "main" || node.name === "h1", el.children);
-const isMenu = (el) => MENU_TAGS.has(el.name) || MENU_ROLES.has(el.attribs.role) || el.parent?.name === "details" || ([idOf(el) || "", ...classesOf(el)].some(namesMenu) && !holdsMain(el));
+const wordsOf = (name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/);
+const namesOf = (el) => [idOf(el) || "", ...classesOf(el)].map(wordsOf);
+// `site-nav` names a menu; `with-sidebar` and `content-sidebar-wrap` name a layout that has one.
+const LAYOUT = new Set(["with", "has", "no", "content"]);
+const namesMenu = (words) => { const at = words.findIndex((word) => MENU_NAMES.has(word)); return at >= 0 && !words.slice(0, at).some((word) => LAYOUT.has(word)); };
+// The page's main part is no menu, whatever its name.
+const holdsMain = (el) => domUtils().existsOne((node) => node.name === "main" || node.name === "h1" || node.attribs.role === "main", [el]);
+// A <details> is often the page's own content, folded; one named a menu is a dropdown.
+const isDropdown = (el) => el?.name === "details" && namesOf(el).some((words) => words.includes("menu") || words.includes("dropdown"));
+const isMenu = (el) => MENU_TAGS.has(el.name) || MENU_ROLES.has(el.attribs.role) || isDropdown(el.parent) || (namesOf(el).some(namesMenu) && !holdsMain(el));
 const inMenu = (el) => isMenu(el) || [...ancestors(el)].some(isMenu);
 const MENU_WEIGHT = 0.05;
 // A record without a name or a link of its own is more likely half of one, or a box of several.
 const weightOf = (fields, boxed) => {
-  const name = fields.title || fields.text;
+  const name = fields.title || fields.text || fields.name || fields.headline || fields.heading;
   if (name && fields.url && !boxed) return 1;
   return (name || fields.url) && Object.keys(fields).length > 1 ? 0.5 : 0.25;
 };
@@ -187,6 +193,8 @@ const PAIR_WEIGHT = 0.99;
 const PART_LEAD = 1.5;
 // How many more elements than its group a selector may match, when none matches just the group.
 const MAX_WIDER = 1.5;
+// Groups tried before giving up, so a huge page with none to read ends soon; 87 real pages needed at most 8.
+const MAX_TRIES = 50;
 
 // The groups that can be a list, best first: { key, group, items, score, menu } (menu: some items sit in one).
 function rankGroups(doc) {
@@ -226,7 +234,7 @@ const holdsAll = (els, inner) => {
 // The list of the best group whose items a selector finds and whose fields read.
 function bestList(doc, baseUrl) {
   let best;
-  for (const { key, group, items, score, menu } of rankGroups(doc)) {
+  for (const { key, group, items, score, menu } of rankGroups(doc).slice(0, MAX_TRIES)) {
     if (best && score * PART_LEAD <= best.score) break;
     const els = items.map(({ el }) => el);
     const holdsBest = best && best.bare && els.length < best.els.length && holdsAll(els, best.els);
@@ -275,7 +283,7 @@ function rowOf(el) {
 // A record over two table rows, which no element can wrap: a classed row, then one with other cells.
 // `rows` are either half; a few records may lack what made them a group (a job ad's score).
 function rowPairs(doc, rows) {
-  const cells = (row) => elementChildren(row).map(keyOf).join(" ");
+  const cells = (row) => elementChildren(row).map((cell) => [cell.name, ...classesOf(cell)].join(".")).join(" ");
   for (const first of [previousElement(rows[0]), rows[0]]) {
     if (first?.name !== "tr" || !classesOf(first).length) continue;
     const heads = findAll((el) => el.name === "tr" && keyOf(el) === keyOf(first), doc.children);

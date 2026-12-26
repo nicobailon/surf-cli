@@ -652,7 +652,10 @@ describe("op-infer", () => {
     ["nav", (list: string) => `<nav>${list}</nav>`],
     ["footer", (list: string) => `<footer>${list}</footer>`],
     ["aside", (list: string) => `<aside>${list}</aside>`],
-    ["details", (list: string) => `<details><summary>Language</summary>${list}</details>`],
+    [
+      "details",
+      (list: string) => `<details class="select-menu"><summary>Language</summary>${list}</details>`,
+    ],
     ["role", (list: string) => `<div role="navigation">${list}</div>`],
     ["class", (list: string) => `<div class="site-nav">${list}</div>`],
     ["id", (list: string) => `<div id="mainSidebar">${list}</div>`],
@@ -667,6 +670,41 @@ describe("op-infer", () => {
   it("keeps a menu when the page has no other list, and marks the doubt", () => {
     const found = infer(`<body><nav><ul>${links(9)}</ul></nav><p>Loading</p></body>`, shop);
     expect(found).toMatchObject({ count: 9, extract: { records: "a.entry" }, doubt: "menu" });
+  });
+
+  const plain = `<div>${times(10, (n) => `<p><a href="/l/${n}">Link ${n}</a></p>`)}</div>`;
+  it.each([
+    ["a layout named after its sidebar", '<div id="content-sidebar-wrap">', "</div>"],
+    [
+      "a main part named after its sidebar",
+      '<section class="right-sidebar" role="main">',
+      "</section>",
+    ],
+    ["an open details", "<details open><summary>Mugs</summary>", "</details>"],
+    ["a closed details", "<details><summary>Mugs</summary>", "</details>"],
+  ])("reads the page's own list inside %s", (_, before, after) => {
+    const found = infer(`<body>${before}<ul>${mugs}</ul>${after}${plain}</body>`, shop);
+    expect(found).toMatchObject({ count: 4, extract: { records: "li.card" } });
+    expect(found.doubt).toBeUndefined();
+  });
+
+  it("reads products named by a class called name, linked by their picture", () => {
+    const product = (n: number) =>
+      `<div class="product"><a href="/p/${n}"><img src="/${n}.jpg"></a><p class="name">Mug ${n}</p><p class="price">$${n}</p></div>`;
+    const found = infer(`<body>${times(6, product)}${plain}</body>`, shop);
+    expect(found).toMatchObject({ count: 6, extract: { records: "div.product" } });
+    expect(found.read[5]).toMatchObject({ name: "Mug 6", price: "$6" });
+  });
+
+  it("ends soon on a large page with no group to read", () => {
+    const box = (n: number) =>
+      `<div class="g${n}">${times(5, (at) => `<p><a class="z${n}_${at}" href="/${n}/${at}">A</a> note</p>`)}<p class="k${n}">x</p></div>`;
+    const started = Date.now();
+    infer(
+      `<html><head><title>x</title><meta name="description" content="x"></head><body>${times(1500, box)}</body></html>`,
+      shop,
+    );
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it("does not take a layout named after its sidebar for a menu", () => {
@@ -723,9 +761,12 @@ describe("op-infer", () => {
 
   it("does not join rows that alternate between two classes", () => {
     const row = (n: number) =>
-      `<tr class="${n % 2 ? "odd" : "even"}"><td class="name"><a href="/r/${n}">Row ${n}</a></td></tr>`;
-    const found = infer(`<body><table>${times(10, row)}</table></body>`, shop);
+      `<tr class="${n % 2 ? "odd" : "even"}"><td><a href="/f/${n}">file${n}</a></td><td><span class="size">${n} KB</span></td><td>May ${n}</td></tr>`;
+    const found = infer(`<body><table>${times(30, row)}</table></body>`, shop);
     expect(JSON.stringify(found.extract)).not.toContain("+ tr");
+    for (const file of found.read) {
+      expect(file.size).toBe(`${file.title.replace("file", "")} KB`);
+    }
   });
 
   it("reads the entries of a list boxed by letter, not the boxes", () => {
