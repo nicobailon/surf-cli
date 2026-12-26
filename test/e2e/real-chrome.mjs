@@ -770,6 +770,15 @@ setInterval(() => {}, 60_000);
   await runSurf("go", `127.0.0.1:${address.port}/fixture?typed`, "--tab-id", String(fixtureTab.id), "--no-screenshot");
   const typedUrl = JSON.parse(await runSurf("tab.list", "--json")).find((tab) => tab.id === fixtureTab.id)?.url;
   if (typedUrl !== `${fixtureUrl}?typed`) throw new Error(`go to a URL without a scheme opened ${typedUrl}`);
+
+  // Chrome refuses port 1, and a data: URL in an open tab (#608).
+  for (const [url, message] of [
+    ["http://127.0.0.1:1/", "http://127.0.0.1:1/ failed to load (net::ERR_UNSAFE_PORT)"],
+    ["data:text/html,<p>inline</p>", "Chrome doesn't let extensions open a data: URL in an open tab."],
+  ]) {
+    const failed = await runSurfExpectingFailure("go", url, "--tab-id", String(fixtureTab.id), "--no-screenshot");
+    if (!failed.stderr.includes(message)) throw new Error(`go ${url} did not say why it failed: ${JSON.stringify(failed)}`);
+  }
   await runSurf("go", navigationUrl, "--tab-id", String(fixtureTab.id), "--no-screenshot");
 
   // A window-mode session keeps its tab in its own window, not the focused one (#403).

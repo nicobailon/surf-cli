@@ -195,6 +195,109 @@ describe("EXECUTE_NAVIGATE's wait", () => {
     },
   );
 
+  it.each([
+    [
+      "the host is unknown",
+      "http://no-such-host.invalid/",
+      undefined,
+      "http://no-such-host.invalid/ failed to load (net::ERR_NAME_NOT_RESOLVED)",
+    ],
+    [
+      "a redirect ends on a closed port",
+      "https://example.com/latest",
+      "http://ada:pw@localhost:9/files?token=abc123#top",
+      "http://localhost:9/files failed to load (net::ERR_CONNECTION_REFUSED)",
+    ],
+  ])("fails with Chrome's error when %s", async (_, url, last, message) => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url: last ?? url,
+      documentId: "error-page",
+      error: message.match(/net::\w+/)?.[0],
+      timeStamp: now(),
+    });
+    await promise;
+    expect(state.error?.message).toBe(message);
+  });
+
+  it("is not ended when the load of the page it leaves breaks off", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    chrome.webNavigation.getFrame.mockResolvedValue({ documentId: "old" });
+    const url = "https://books.toscrape.com/";
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url: "https://example.com/stream",
+      documentId: "old",
+      error: "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
+      timeStamp: now(),
+    });
+    await pastThePause();
+    expect(state.settled).toBe(false);
+
+    fire.committed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    fire.completed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
+  });
+
+  it("succeeds on a page cut off after the tab shows it", async () => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    const url = "https://books.toscrape.com/";
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.committed({ tabId: 7, frameId: 0, url, documentId: "new", timeStamp: now() });
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url,
+      documentId: "new",
+      error: "net::ERR_CONTENT_LENGTH_MISMATCH",
+      timeStamp: now(),
+    });
+    await promise;
+    expect(state.result).toMatchObject({ success: true });
+  });
+
+  it.each([
+    ["fails on a data: page, which Chrome blocks in an open tab", "data:text/html,<p>hi</p>", []],
+    ["succeeds on a data: download", "data:application/zip,abc", ["data:application/zip,abc"]],
+  ])("%s", async (_, url, downloaded) => {
+    const { chrome, dispatch, fire } = await loadDispatcher();
+    // Another download running at the time doesn't count.
+    const downloads = ["https://example.com/report.zip", ...downloaded].map((from) => ({
+      url: from,
+    }));
+    Object.assign(chrome, { downloads: { search: vi.fn().mockResolvedValue(downloads) } });
+    const { state, promise } = navigate(dispatch, url);
+    await vi.waitFor(() => expect(chrome.tabs.update).toHaveBeenCalled());
+    fire.before({ tabId: 7, frameId: 0, url, timeStamp: now() });
+    fire.error({
+      tabId: 7,
+      frameId: 0,
+      url,
+      documentId: NO_DOCUMENT,
+      error: "net::ERR_ABORTED",
+      timeStamp: now(),
+    });
+    await promise;
+    expect(state.error?.message).toBe(
+      downloaded.length > 0
+        ? undefined
+        : "Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>); js and screenshot work there, read and page.text don't.",
+    );
+  });
+
   it("is not ended by the open page rewriting its own URL before the reload commits", async () => {
     const { chrome, dispatch, fire } = await loadDispatcher();
     const url = "https://app.example/dashboard";
