@@ -77,7 +77,7 @@ function reserveReceipt({ playbookId, op, args, repeat = false, retryAttempt, ov
       if (retry.status !== "reserved" && retry.status !== "not_dispatched" && !op.safety.serverIdempotency) {
         throw new Error("--retry-attempt after dispatch requires declared server idempotency");
       }
-      return { claimKey, claimDir, attemptId: retryAttempt, path: path.join(claimDir, `${retryAttempt}.json`), receipt: retry };
+      return { claimKey, claimDir, attemptId: retryAttempt, path: path.join(claimDir, `${retryAttempt}.json`), receipt: retry, before: retry };
     }
     // --repeat passes any state. A window op may send again once its window has passed after a
     // send, or when no attempt sent anything; an unknown outcome blocks until --repeat.
@@ -109,6 +109,12 @@ function updateReceipt(handle, status, details = {}, root = getPrivateStateRoot(
   if (!["reserved", "not_dispatched", "dispatched", "indeterminate", "verified"].includes(status)) throw new Error(`invalid receipt status: ${status}`);
   const current = readPrivateJson(handle.path, null, { root });
   if (!current) throw new Error(`receipt is missing: ${handle.attemptId}`);
+  // A retry that sent nothing says nothing about the attempt's earlier send: keep what was known.
+  if (status === "not_dispatched" && ["dispatched", "indeterminate"].includes(handle.before?.status)) {
+    atomicWriteJson(handle.path, handle.before, { root });
+    handle.receipt = handle.before;
+    return handle.before;
+  }
   const receipt = { ...current, status, updatedAt: new Date().toISOString(), ...(details.error ? { errorCode: crypto.createHash("sha256").update(String(details.error)).digest("hex").slice(0, 16) } : {}), ...(details.answered ? { answered: true } : {}) };
   atomicWriteJson(handle.path, receipt, { root });
   handle.receipt = receipt;

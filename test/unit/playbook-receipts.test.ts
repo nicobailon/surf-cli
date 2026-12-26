@@ -119,6 +119,36 @@ describe("playbook write receipts", () => {
     ).toBe("attempt-one");
   });
 
+  it.each([
+    ["dispatched", {}],
+    ["indeterminate", { error: "tab closed" }],
+  ])("keeps the earlier %s state when the retry sends nothing", (status, details) => {
+    const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
+    roots.push(path.dirname(root));
+    const op = {
+      id: "send",
+      effect: "write",
+      safety: {
+        duplicate: "repeatable-window",
+        serverIdempotency: { header: "Idempotency-Key" },
+      },
+    };
+    const reserve = (extra = {}) =>
+      receipts.reserveReceipt({ playbookId: "shop", op, args: { name: "Ada" }, root, ...extra });
+    const first = receipts.updateReceipt(reserve({ attemptId: "one" }), status, details, root);
+
+    const retry = reserve({ retryAttempt: "one" });
+    // The outcome may be known only after the send was marked.
+    receipts.updateReceipt(retry, "dispatched", {}, root);
+    expect(receipts.updateReceipt(retry, "not_dispatched", { error: "no tab" }, root)).toEqual(
+      first,
+    );
+    expect(() => reserve()).toThrow(new RegExp(`write blocked by ${status} receipt one`));
+
+    receipts.updateReceipt(reserve({ retryAttempt: "one" }), "verified", {}, root);
+    expect(() => reserve({ retryAttempt: "one" })).toThrow(/already verified/);
+  });
+
   it("keys scalar inputs by their text form, so numeric and textual values share a receipt", () => {
     const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surf-receipts-")), "state");
     roots.push(path.dirname(root));
