@@ -978,7 +978,11 @@ function describeElement(el: Element): string {
 function deepElementFromPoint(x: number, y: number): Element | null {
   let hit = document.elementFromPoint(x, y);
   while (hit?.shadowRoot) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    // Use the plural stack: the singular elementFromPoint can return the shadow
+    // host itself when the hit lands on slotted text (csswg-drafts#556), which
+    // would make the click guard treat the target's own host as a cover.
+    const stack = hit.shadowRoot.elementsFromPoint(x, y);
+    const inner = stack[0] ?? null;
     if (!inner || inner === hit) break;
     hit = inner;
   }
