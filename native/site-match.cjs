@@ -51,6 +51,11 @@ function urlHost(url) {
   return parsed?.toLowerCase().replace(/\.+$/, "") || null;
 }
 
+/** The URL inside a view-source:, blob: or filesystem: URL, whose page belongs to the site it names; other URLs as they are. */
+function innerUrl(url) {
+  return typeof url === "string" ? url.trim().replace(/^(view-source|blob|filesystem):/i, "") : url;
+}
+
 /** The listed host a URL (or bare host) falls under, or null. Only http and https URLs match. */
 function matchSite(url, hosts) {
   if (!Array.isArray(hosts) || hosts.length === 0) return null;
@@ -80,4 +85,4 @@ function withScheme(input) {
   return `${parsed && (hasPort || LOCAL_HOST.test(parsed.hostname)) ? "http" : "https"}://${text}`;
 }
 
-module.exports = { normalizeSiteHost, hostMatches, matchSite, urlHost, withScheme };
+module.exports = { normalizeSiteHost, hostMatches, innerUrl, matchSite, urlHost, withScheme };

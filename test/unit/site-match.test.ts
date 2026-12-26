@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 const {
   normalizeSiteHost,
   hostMatches,
+  innerUrl,
   matchSite,
   withScheme,
 } = require("../../native/site-match.cjs");
@@ -43,6 +44,17 @@ describe("site-match", () => {
     expect(hostMatches("mybank.com.evil.test", "mybank.com")).toBe(false);
     expect(hostMatches("mybank.co", "mybank.com")).toBe(false);
     expect(hostMatches("mybank.com", "app.mybank.com")).toBe(false);
+  });
+
+  it("reads the URL inside a view-source:, blob: or filesystem: URL", () => {
+    expect(innerUrl(" View-Source:https://mybank.com/x ")).toBe("https://mybank.com/x");
+    expect(innerUrl("view-source:localhost:3000/x")).toBe("localhost:3000/x");
+    expect(innerUrl("blob:https://mybank.com/1f2e")).toBe("https://mybank.com/1f2e");
+    expect(innerUrl("https://example.org/?u=view-source:x")).toBe(
+      "https://example.org/?u=view-source:x",
+    );
+    expect(innerUrl("about:blank")).toBe("about:blank");
+    expect(innerUrl(undefined)).toBeUndefined();
   });
 
   it("finds the entry a URL falls under, by the host the browser would open", () => {

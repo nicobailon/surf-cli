@@ -2,7 +2,7 @@
 // runs every save, an agent's and the toolbar icon's alike, so both follow the rules in pageRule.
 const crypto = require("crypto");
 const { readExcludedSites, readLinksOnlySites, writeLinksOnlySites } = require("./config.cjs");
-const { hostMatches, matchSite, normalizeSiteHost, urlHost } = require("./site-match.cjs");
+const { hostMatches, innerUrl, matchSite, normalizeSiteHost, urlHost } = require("./site-match.cjs");
 const { isSensitiveName, redactUrlSecrets } = require("./redaction.cjs");
 const { throwIfAborted } = require("./abort.cjs");
 const { ArchiveStore, CLOSED, CLOSING, OPEN } = require("./archive-store.cjs");
@@ -39,8 +39,7 @@ function pageRule(tab, { excluded, linksOnly, noText = false }) {
   if (tab.pinned) return { skip: "pinned tab" };
   if (tab.archivePage) return { skip: "Surf's archive page" };
   if (!tab.url || BLANK_PAGE.test(tab.url)) return { skip: "empty tab" };
-  // A view-source: or blob: page belongs to the site it names.
-  const url = tab.url.replace(/^(view-source|blob|filesystem):/i, "");
+  const url = innerUrl(tab.url);
   const excludedSite = matchSite(url, excluded);
   if (excludedSite) return { skip: `${excludedSite} is excluded (surf config exclude)` };
   if (tab.url.length > MAX_URL_LENGTH) return { skip: "its address is too long to save" };

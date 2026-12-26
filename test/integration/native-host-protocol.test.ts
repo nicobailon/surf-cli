@@ -902,6 +902,7 @@ describe("native host protocol integration", () => {
     it.each([
       [["go", "https://app.mybank.com/login"], "EXECUTE_NAVIGATE"],
       [["go", "MYBANK.COM"], "EXECUTE_NAVIGATE"],
+      [["go", "view-source:https://mybank.com/login"], "EXECUTE_NAVIGATE"],
       [["tab.new", "https://mybank.com/"], "NEW_TAB"],
       [["window.new", "--url", "https://mybank.com/"], "WINDOW_NEW"],
       [["smoke", "--urls", "https://example.com/", "https://mybank.com/"], "SMOKE_TEST"],
@@ -1215,6 +1216,11 @@ describe("native host protocol integration", () => {
     it.each([
       [["go", "https://evil.test/"], "EXECUTE_NAVIGATE", "evil.test"],
       [["go", "https://notexample.test/"], "EXECUTE_NAVIGATE", "notexample.test"],
+      [
+        ["go", "view-source:https://example.test/"],
+        "EXECUTE_NAVIGATE",
+        "view-source:https://example.test/",
+      ],
       [["tab.new", "https://evil.test/"], "NEW_TAB", "evil.test"],
       [["window.new", "--url", "https://evil.test/"], "WINDOW_NEW", "evil.test"],
     ])("refuses surf %j outside the client's sites", async (args, type, host) => {
