@@ -2076,7 +2076,7 @@ describe("surf hook and pb record stop through the fake extension", () => {
     const site = unique("library");
     const page = "https://shop.example/library";
     const item = "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html";
-    const bodies = {
+    const bodies: Record<string, string> = {
       [page]: "<html><body><h1>Library</h1><p>Loading</p></body></html>",
       [item]: readFixture("books-detail.html").trim(),
     };
