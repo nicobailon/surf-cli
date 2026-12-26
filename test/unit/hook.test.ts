@@ -672,9 +672,12 @@ describe("op-infer", () => {
     expect(found).toMatchObject({ count: 9, extract: { records: "a.entry" }, doubt: "menu" });
   });
 
-  const plain = `<div>${times(10, (n) => `<p><a href="/l/${n}">Link ${n}</a></p>`)}</div>`;
+  const plain = `<div>${times(10, (n) => `<p><a href="/l/${n}">L${n}</a></p>`)}</div>`;
   it.each([
     ["a layout named after its sidebar", '<div id="content-sidebar-wrap">', "</div>"],
+    ["a layout with a sidebar's name first", '<div class="sidebar-layout">', "</div>"],
+    ["a tab named after its menu", '<div id="nav-home" role="tabpanel">', "</div>"],
+    ["a menu of real items in a details", '<details class="menu-section">', "</details>"],
     [
       "a main part named after its sidebar",
       '<section class="right-sidebar" role="main">',
@@ -688,13 +691,16 @@ describe("op-infer", () => {
     expect(found.doubt).toBeUndefined();
   });
 
-  it("reads products named by a class called name, linked by their picture", () => {
-    const product = (n: number) =>
-      `<div class="product"><a href="/p/${n}"><img src="/${n}.jpg"></a><p class="name">Mug ${n}</p><p class="price">$${n}</p></div>`;
-    const found = infer(`<body>${times(6, product)}${plain}</body>`, shop);
-    expect(found).toMatchObject({ count: 6, extract: { records: "div.product" } });
-    expect(found.read[5]).toMatchObject({ name: "Mug 6", price: "$6" });
-  });
+  it.each(["name", "product-name"])(
+    "reads products named by a class called %s, linked by their picture",
+    (name) => {
+      const product = (n: number) =>
+        `<div class="card"><a href="/p/${n}"><img src="/${n}.jpg"></a><p class="${name}">Mug ${n}</p><p class="price">$${n}</p></div>`;
+      const found = infer(`<body>${times(6, product)}${plain}</body>`, shop);
+      expect(found).toMatchObject({ count: 6, extract: { records: "div.card" } });
+      expect(found.read[5]).toMatchObject({ [name.replace("-", "_")]: "Mug 6", price: "$6" });
+    },
+  );
 
   it("ends soon on a large page with no group to read", () => {
     const box = (n: number) =>
@@ -759,15 +765,18 @@ describe("op-infer", () => {
     expect(found.read[5].score).toBeUndefined();
   });
 
-  it("does not join rows that alternate between two classes", () => {
-    const row = (n: number) =>
-      `<tr class="${n % 2 ? "odd" : "even"}"><td><a href="/f/${n}">file${n}</a></td><td><span class="size">${n} KB</span></td><td>May ${n}</td></tr>`;
-    const found = infer(`<body><table>${times(30, row)}</table></body>`, shop);
-    expect(JSON.stringify(found.extract)).not.toContain("+ tr");
-    for (const file of found.read) {
-      expect(file.size).toBe(`${file.title.replace("file", "")} KB`);
-    }
-  });
+  it.each(["", ' class="first"'])(
+    "does not join rows that alternate between two classes%s",
+    (extra) => {
+      const row = (n: number) =>
+        `<tr class="${n % 2 ? "odd" : "even"}"><td${n === 1 ? extra : ""}><a href="/f/${n}">file${n}</a></td><td><span class="size">${n} KB</span></td><td>May ${n}</td></tr>`;
+      const found = infer(`<body><table>${times(30, row)}</table></body>`, shop);
+      expect(JSON.stringify(found.extract)).not.toContain("+ tr");
+      for (const file of found.read) {
+        expect(file.size).toBe(`${file.title.replace("file", "")} KB`);
+      }
+    },
+  );
 
   it("reads the entries of a list boxed by letter, not the boxes", () => {
     const letter = (n: number) =>

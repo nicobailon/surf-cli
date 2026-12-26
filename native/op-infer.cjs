@@ -104,22 +104,25 @@ function groupSelector(doc, els, key) {
 
 // The document's elements by keyOf, in document order, each with what it holds: `texts` (elements
 // with text of their own) and `links`; `nested`, how many of its group it holds directly; and
-// `own`, the texts and textless links outside those; `menu`, whether it sits in the site's menus.
-// One walk, whatever the depth.
+// `own`, the texts and textless links outside those; `menu`, whether it sits in one of the site's menus,
+// "wide" for a dropdown that holds over half of the page's text. One walk, whatever the depth.
 function groupsOf(doc) {
   const groups = new Map();
   const innermost = new Map();
-  const start = (el, nodes) => ({ el, nodes, at: 0, texts: 0, links: 0, reads: 0, nested: 0, nestedReads: 0 });
+  const start = (el, nodes) => ({ el, nodes, at: 0, texts: 0, links: 0, reads: 0, nested: 0, nestedReads: 0, size: 0, main: false });
   const stack = [start(undefined, doc.children)];
+  const [page] = stack;
+  const walked = [];
   for (let held = stack[0]; held; held = stack.at(-1)) {
     const el = held.nodes[held.at++];
     if (el) {
       if (!el.attribs || el.name === "head") continue;
       const inner = start(el, el.children);
+      inner.above = held;
       stack.push(inner);
+      walked.push(inner);
       if (SKIP_TAGS.has(el.name)) continue;
       inner.key = keyOf(el);
-      inner.menu = held.menu || isMenu(el);
       if (!groups.has(inner.key)) groups.set(inner.key, []);
       groups.get(inner.key).push(inner);
       inner.outer = innermost.get(inner.key);
@@ -130,10 +133,18 @@ function groupsOf(doc) {
     const above = stack.at(-1);
     if (!above) break;
     const link = held.el.name === "a" && held.el.attribs.href !== undefined;
-    if (ownText(held.el) !== "") {
+    const own = ownText(held.el);
+    if (own !== "") {
       held.texts++;
-      if (!SKIP_TAGS.has(held.el.name)) held.reads++;
+      if (!SKIP_TAGS.has(held.el.name)) {
+        held.reads++;
+        held.size += own.length;
+      }
     }
+    above.size += held.size;
+    held.main ||= isMainPart(held.el) || HOLDS_MAIN.has(held.el.name) || held.el.attribs.role === "tabpanel";
+    above.main ||= held.main;
+    page.hasMain ||= isMainPart(held.el);
     if (link && held.reads === 0) held.reads = 1;
     above.texts += held.texts;
     above.reads += held.reads;
@@ -145,6 +156,13 @@ function groupsOf(doc) {
       held.outer.nested++;
       held.outer.nestedReads += held.reads;
     }
+  }
+  for (const held of walked) {
+    held.inMain = held.above.inMain || isMainPart(held.el);
+    if (held.above.menu === true || isMenu(held.el)) held.menu = true;
+    else if (held.main || !namesMenu(held.el)) held.menu = held.above.menu;
+    else if (held.size * 2 <= page.size || (page.hasMain && !held.inMain)) held.menu = true;
+    else held.menu = held.el.name === "details" ? "wide" : held.above.menu;
   }
   return groups;
 }
@@ -169,21 +187,20 @@ function pathTo(el) {
 const MENU_TAGS = new Set(["nav", "header", "footer", "menu", "aside"]);
 const MENU_ROLES = new Set(["navigation", "menu", "menubar", "banner", "contentinfo", "complementary"]);
 const MENU_NAMES = new Set(["nav", "navbar", "navigation", "sidebar", "footer", "breadcrumb", "breadcrumbs"]);
-const wordsOf = (name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/);
-const namesOf = (el) => [idOf(el) || "", ...classesOf(el)].map(wordsOf);
-// `site-nav` names a menu; `with-sidebar` and `content-sidebar-wrap` name a layout that has one.
-const LAYOUT = new Set(["with", "has", "no", "content"]);
-const namesMenu = (words) => { const at = words.findIndex((word) => MENU_NAMES.has(word)); return at >= 0 && !words.slice(0, at).some((word) => LAYOUT.has(word)); };
-// The page's main part is no menu, whatever its name.
-const holdsMain = (el) => domUtils().existsOne((node) => node.name === "main" || node.name === "h1" || node.attribs.role === "main", [el]);
-// A <details> is often the page's own content, folded; one named a menu is a dropdown.
-const isDropdown = (el) => el?.name === "details" && namesOf(el).some((words) => words.includes("menu") || words.includes("dropdown"));
-const isMenu = (el) => MENU_TAGS.has(el.name) || MENU_ROLES.has(el.attribs.role) || isDropdown(el.parent) || (namesOf(el).some(namesMenu) && !holdsMain(el));
+const isMenu = (el) => MENU_TAGS.has(el.name) || MENU_ROLES.has(el.attribs.role);
 const inMenu = (el) => isMenu(el) || [...ancestors(el)].some(isMenu);
+// A name is a weaker sign: `sidebar-layout` wraps the whole page, and `nav-home` is a tab's content. So
+// it marks nothing that holds what a menu doesn't (HOLDS_MAIN, a tab panel), nor over half of the page's
+// text, unless the page's main part is elsewhere. A <details> is a menu only when named so, since it
+// often folds the page's own content; a wide one only where it holds bare links (rankGroups).
+const wordsOf = (el) => [idOf(el) || "", ...classesOf(el)].flatMap((name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/));
+const namesMenu = (el) => wordsOf(el).some((word) => MENU_NAMES.has(word) || (el.name === "details" && (word === "menu" || word === "dropdown")));
+const isMainPart = (el) => el.name === "main" || el.attribs.role === "main";
+const HOLDS_MAIN = new Set(["h1", "aside", "footer"]);
 const MENU_WEIGHT = 0.05;
 // A record without a name or a link of its own is more likely half of one, or a box of several.
 const weightOf = (fields, boxed) => {
-  const name = fields.title || fields.text || fields.name || fields.headline || fields.heading;
+  const name = Object.keys(fields).some((field) => /(^|_)(title|text|name|headline|heading)$/.test(field));
   if (name && fields.url && !boxed) return 1;
   return (name || fields.url) && Object.keys(fields).length > 1 ? 0.5 : 0.25;
 };
@@ -194,7 +211,7 @@ const PART_LEAD = 1.5;
 // How many more elements than its group a selector may match, when none matches just the group.
 const MAX_WIDER = 1.5;
 // Groups tried before giving up, so a huge page with none to read ends soon; 87 real pages needed at most 8.
-const MAX_TRIES = 50;
+const MAX_TRIES = 20;
 
 // The groups that can be a list, best first: { key, group, items, score, menu } (menu: some items sit in one).
 function rankGroups(doc) {
@@ -209,7 +226,9 @@ function rankGroups(doc) {
     // An element that only wraps others of its group is no item, but an <li> always is one.
     const items = group.filter(({ el, nested, own }) => nested === 0 || own > 0 || el.name === "li");
     if (items.length < MIN_ITEMS) continue;
-    const outside = items.filter(({ menu }) => !menu);
+    const wide = items.filter(({ menu }) => menu === "wide");
+    const bare = wide.reduce((sum, item) => sum + richness(item), 0) <= wide.length;
+    const outside = items.filter(({ menu }) => !menu || (menu === "wide" && !bare));
     if (outside.length < items.length) add(key, group, items, MENU_WEIGHT, true);
     add(key, group, outside, 1);
     // Elements with no class share a key across the page's lists, so each list also counts alone.
@@ -288,7 +307,7 @@ function rowPairs(doc, rows) {
     if (first?.name !== "tr" || !classesOf(first).length) continue;
     const heads = findAll((el) => el.name === "tr" && keyOf(el) === keyOf(first), doc.children);
     const bodies = heads.map(nextElement);
-    if (bodies.some((body) => body?.name !== "tr" || keyOf(body) === keyOf(first) || textOf(body) === "" || cells(body) === cells(first))) continue;
+    if (bodies.some((body, at) => body?.name !== "tr" || keyOf(body) === keyOf(first) || textOf(body) === "" || cells(body) === cells(heads[at]))) continue;
     const half = new Set(first === rows[0] ? heads : bodies);
     if (rows.every((row) => half.has(row)) && rows.length * 5 >= heads.length * 4) return { heads, bodies, body: "tr" };
   }
