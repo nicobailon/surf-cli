@@ -2071,6 +2071,58 @@ describe("surf hook and pb record stop through the fake extension", () => {
     }
   });
 
+  it("warns that a page holds no list, in hook, its --json and pb record stop, but not on one item's page", async () => {
+    const socketPath = createSocketPath();
+    const site = unique("library");
+    const page = "https://shop.example/library";
+    const item = "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html";
+    const bodies = {
+      [page]: "<html><body><h1>Library</h1><p>Loading</p></body></html>",
+      [item]: readFixture("books-detail.html").trim(),
+    };
+    let open = page;
+    const host = startHost(socketPath, {
+      network: () => [captured(open, { responseBody: bodies[open], ts: Date.now() })],
+      javascript: (code: string) => tab(open, "Library", bodies, [])(code),
+    });
+    const noList =
+      "hook found no list in this page, so the op reads one record about the page itself. If you want a list, ";
+    const forHook = `${noList}add --do steps that load it, or --match a part of the URL of the request that holds it.`;
+    const forRecord = `${noList}record again and make the page load it before you stop, or stop with --match and a part of the URL of the request that holds it.`;
+
+    try {
+      await host.waitForMessage((message) => message.type === "HOST_READY");
+      const hook = ["hook", page, "--goal", "articles", "--as", `${site}/articles`];
+      const text = await runCli(socketPath, hook);
+      expect([text.code, text.stderr]).toEqual([0, ""]);
+      expect(text.stdout.trim().split("\n")).toContain(`Warning: ${forHook}`);
+
+      const json = await runCli(socketPath, [...hook, "--json"]);
+      expect([json.code, json.stderr]).toEqual([0, ""]);
+      expect(JSON.parse(json.stdout)).toMatchObject({ status: "saved", warnings: [forHook] });
+
+      await runCli(socketPath, ["pb", "record", "start", site, "--op", "recorded"]);
+      const stopped = await runCli(socketPath, ["pb", "record", "stop"]);
+      expect([stopped.code, stopped.stderr]).toEqual([0, ""]);
+      expect(stopped.stdout.trim().split("\n")).toContain(`Warning: ${forRecord}`);
+
+      open = item;
+      const one = await runCli(socketPath, [
+        "hook",
+        item,
+        "--goal",
+        "book",
+        "--as",
+        `${site}/book`,
+      ]);
+      expect([one.code, one.stderr]).toEqual([0, ""]);
+      expect(one.stdout).toMatch(/^test +\S+ ✓ 1 record;/m);
+      expect(one.stdout).not.toContain("Warning:");
+    } finally {
+      await host.dispose();
+    }
+  }, 30000);
+
   it("pb record stop that fails says the record stopped and names it", async () => {
     const socketPath = createSocketPath();
     const site = unique("books");
