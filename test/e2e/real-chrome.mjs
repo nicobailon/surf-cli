@@ -766,6 +766,12 @@ setInterval(() => {}, 60_000);
     throw new Error(`tab.list did not report the navigated fixture tab: ${JSON.stringify(tabs)}`);
   }
 
+  // Extension APIs read a URL without a scheme as a file of the extension's own (#592).
+  await runSurf("go", `127.0.0.1:${address.port}/fixture?typed`, "--tab-id", String(fixtureTab.id), "--no-screenshot");
+  const typedUrl = JSON.parse(await runSurf("tab.list", "--json")).find((tab) => tab.id === fixtureTab.id)?.url;
+  if (typedUrl !== `${fixtureUrl}?typed`) throw new Error(`go to a URL without a scheme opened ${typedUrl}`);
+  await runSurf("go", navigationUrl, "--tab-id", String(fixtureTab.id), "--no-screenshot");
+
   // A window-mode session keeps its tab in its own window, not the focused one (#403).
   const sessionUrl = `${fixtureUrl}?session-window`;
   await runSurf("session.ensure", "e2e-window", sessionUrl, "--json");

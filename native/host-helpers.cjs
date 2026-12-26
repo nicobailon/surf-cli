@@ -1,5 +1,6 @@
 const fs = require("fs");
 const networkFormatters = require("./formatters/network.cjs");
+const { withScheme } = require("./site-match.cjs");
 const { recoveryFor } = require("./surf-error.cjs");
 
 function buildProviderUploadMessage(provider, tabId, filePaths, id) {
@@ -650,7 +651,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "computer":
       return mapComputerAction(args, tabId);
     case "navigate":
-      return { type: "EXECUTE_NAVIGATE", url: a.url, expectedIdentity: a.semanticExpectedIdentity, ...baseMsg };
+      return { type: "EXECUTE_NAVIGATE", url: withScheme(a.url), expectedIdentity: a.semanticExpectedIdentity, ...baseMsg };
     case "read_page":
       return { 
         type: "READ_PAGE", 
@@ -862,7 +863,7 @@ function mapToolToMessage(tool, args, tabId) {
         ...baseMsg 
       };
     case "tabs_create":
-      return { type: "TABS_CREATE", url: a.url, ...baseMsg };
+      return { type: "TABS_CREATE", url: withScheme(a.url), ...baseMsg };
     case "tabs_register":
       return { type: "TABS_REGISTER", name: a.name, ...baseMsg };
     case "tabs_get_by_name":
@@ -874,7 +875,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "list_tabs":
       return { type: "LIST_TABS" };
     case "new_tab":
-      return { type: "NEW_TAB", url: a.url, urls: Array.isArray(a.urls) ? a.urls : undefined };
+      return { type: "NEW_TAB", url: withScheme(a.url), urls: Array.isArray(a.urls) ? a.urls.map(withScheme) : undefined };
     case "switch_tab":
       return { type: "SWITCH_TAB", tabId: a.tab_id || a.tabId };
     case "close_tab":
@@ -882,7 +883,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "tab.list":
       return { type: "LIST_TABS" };
     case "tab.new":
-      return { type: "NEW_TAB", url: a.url, urls: Array.isArray(a.urls) ? a.urls : undefined };
+      return { type: "NEW_TAB", url: withScheme(a.url), urls: Array.isArray(a.urls) ? a.urls.map(withScheme) : undefined };
     case "tab.switch": {
       const id = a.id || a.tab_id || a.tabId;
       if (typeof id === "string" && !/^\d+$/.test(id)) {
@@ -1135,7 +1136,7 @@ function mapToolToMessage(tool, args, tabId) {
       return { type: "LOCAL_WAIT", seconds: Math.min(30, a.duration || a.seconds || 1) };
     case "health":
       if (a.url) {
-        return { type: "HEALTH_CHECK_URL", url: a.url, expect: a.expect || 200, timeout: a.timeout || 30000 };
+        return { type: "HEALTH_CHECK_URL", url: withScheme(a.url), expect: a.expect || 200, timeout: a.timeout || 30000 };
       } else if (a.selector) {
         return { type: "WAIT_FOR_ELEMENT", selector: a.selector, timeout: a.timeout || 30000, ...baseMsg };
       }
@@ -1143,7 +1144,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "smoke":
       return { 
         type: "SMOKE_TEST", 
-        urls: Array.isArray(a.urls) ? a.urls : [],
+        urls: Array.isArray(a.urls) ? a.urls.map(withScheme) : [],
         routes: a.routes,
         savePath: a.screenshot,
         failFast: a["fail-fast"] || false,
@@ -1357,7 +1358,7 @@ function mapToolToMessage(tool, args, tabId) {
     case "window.new":
       return { 
         type: "WINDOW_NEW", 
-        url: a.url, 
+        url: withScheme(a.url),
         width: a.width ? parseInt(a.width, 10) : undefined,
         height: a.height ? parseInt(a.height, 10) : undefined,
         incognito: a.incognito || false,
