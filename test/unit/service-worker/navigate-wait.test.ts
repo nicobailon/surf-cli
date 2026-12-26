@@ -294,7 +294,7 @@ describe("EXECUTE_NAVIGATE's wait", () => {
     expect(state.error?.message).toBe(
       downloaded.length > 0
         ? undefined
-        : "Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>).",
+        : "Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>); js and screenshot work there, read and page.text don't.",
     );
   });
 

@@ -1732,7 +1732,7 @@ export async function handleMessage(
         const startedAfter = new Date(navigation.startedAt).toISOString();
         const downloads = await chrome.downloads.search({ startedAfter });
         if (!downloads.some((download) => download.url.startsWith("data:"))) {
-          throw new Error("Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>).");
+          throw new Error("Chrome doesn't let extensions open a data: URL in an open tab. Open it in a new tab (surf tab.new <url>); js and screenshot work there, read and page.text don't.");
         }
       }
 
