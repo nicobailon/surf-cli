@@ -40,10 +40,13 @@ function hostMatches(host, pattern) {
   return host === pattern || host.endsWith(`.${pattern}`);
 }
 
-/** The host a URL (or bare host) opens, lower case; null when it isn't an http or https URL. */
+/**
+ * The host a URL (or bare host) opens, lower case; null when it isn't an http or https URL. A
+ * view-source: URL opens the host of the URL inside it.
+ */
 function urlHost(url) {
   if (typeof url !== "string") return null;
-  const text = url.trim();
+  const text = url.trim().replace(/^(view-source:\s*)+/i, "");
   const parsed = /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/]+:\d/.test(text)
     ? parseHost(text)
     : parseHost(`https://${text}`);
@@ -51,7 +54,7 @@ function urlHost(url) {
   return parsed?.toLowerCase().replace(/\.+$/, "") || null;
 }
 
-/** The listed host a URL (or bare host) falls under, or null. Only http and https URLs match. */
+/** The listed host a URL (or bare host) falls under, or null. Only http and https URLs match, and view-source: of one. */
 function matchSite(url, hosts) {
   if (!Array.isArray(hosts) || hosts.length === 0) return null;
   const host = urlHost(url);
