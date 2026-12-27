@@ -102,6 +102,13 @@ async function contentScriptError(tabId: number, frameId: number, err: unknown):
     const ping = await chrome.tabs.sendMessage(tabId, { type: "PING" }, { frameId });
     if (ping?.success) return reason;
   } catch {}
+  // The tab URL describes only the top frame. Refreshing a data: page can't load the script.
+  if (frameId === 0) {
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (tab?.url?.startsWith("data:")) {
+      return "Surf can't load its content script on a data: page. Use surf js or surf screenshot instead.";
+    }
+  }
   return "Content script not loaded. Try refreshing the page.";
 }
 
