@@ -190,7 +190,7 @@ async function handlePlaybookCli(argv, { endpoint, cwd = process.cwd(), session,
     const filter = takeRunFilter({ flags: spec.filterFlags, args: spec.args, ops: localOps(spec, cwd).filtered, each: spec.options.each });
     if (filter && (format || spec.options["dry-run"] === true)) throw new Error("--where, --fields and --limit filter a run's JSON records; they don't combine with --format or --dry-run");
     const value = await runRequest(spec, endpoint, { cwd, session, sessionSource, admission });
-    // A repair's one line goes to stderr. With --format the host returns the rendered records as the value.
+    // A repair's summary and any warnings go to stderr. With --format the host returns the rendered records as the value.
     const repaired = value.repaired ? { stderr: value.repaired } : {};
     if (format && !value.dryRun) return { handled: true, value: value.value, json: false, ...repaired };
     const filtered = filter && Object.hasOwn(value, "value") ? { ...value, ...applyFilter(value.value, filter) } : value;

@@ -48,12 +48,13 @@ const DOCUMENT_ONLY = "Chrome refused the debugger here (another extension's fra
 
 // A pick that passes its own test but may not be what the user meant (inferResponse's `doubt`).
 const MENU_PICKED = "the best list hook found is one of the site's menus (navigation, header, footer or sidebar), not the page's own content; check its records before you use this op.";
-const NO_LIST = "hook found no list in this page, so the op reads one record about the page itself. If you want a list, ";
+const NO_LIST = "hook found no list in this page, so the op reads one record about the page itself.";
 // A recording takes its steps from what the user did: --do is surf hook's alone.
-const doubtWarning = (doubt, recorded) =>
+const doubtWarning = (doubt, recorded, documentOnly) =>
   doubt === "menu" ? MENU_PICKED
-  : recorded ? `${NO_LIST}record again and make the page load it before you stop, or stop with --match and a part of the URL of the request that holds it.`
-  : `${NO_LIST}add --do steps that load it, or --match a part of the URL of the request that holds it.`;
+  : documentOnly ? NO_LIST
+  : recorded ? `${NO_LIST} If you want a list, record again and make the page load it before you stop, or stop with --match and a part of the URL of the request that holds it.`
+  : `${NO_LIST} If you want a list, add --do steps that load it, or --match a part of the URL of the request that holds it.`;
 
 /** Chrome's refusal with `tail` after its message, keeping its code and details. */
 function refusal({ code, message, ...details }, tail) {
@@ -290,7 +291,7 @@ async function pickOp({ capture, goal = "", samples = {}, typed = [], template, 
     const submit = WRITE_VERB.test(goal) && !capture.after && !previous ? `; a form's POST is captured only when --do submits the form: --do 'type "…" --into "<css>" | click --selector "<css>"'` : "";
     if (!found) throw Object.assign(new Error(`found no records or fields in the response of ${sent.url}${submit}`), { [NO_RECORDS]: true });
     draft.extract = found.extract;
-    if (found.doubt) named.warnings.push(doubtWarning(found.doubt, recorded));
+    if (found.doubt) named.warnings.push(doubtWarning(found.doubt, recorded, capture.documentOnly));
     if (named.paging) draft.page = { into: named.paging.name, next: named.paging.next === "+count" ? `+${found.count ?? 1}` : named.paging.next };
     if (previous) keepNames(draft, previous);
     await context.sleep(GAP_MS);
@@ -422,7 +423,8 @@ async function runWithRepair({ run, playbook, op, args, url: elsewhere, noRepair
       .catch((failure) => ({ error: failure.message }));
     if (made.status !== "saved") throw new Error(`${error.message}; repair failed: ${made.error || made.reason}. Rebuild it: ${hook}`);
     const result = await run(validateOp(made.op, playbook));
-    return { ...result, repaired: `repaired ${playbook.id} ${op.id}: ${changes(before, made.op)} (the old op is ${op.id}.json.bak)` };
+    const summary = `repaired ${playbook.id} ${op.id}: ${changes(before, made.op)} (the old op is ${op.id}.json.bak)`;
+    return { ...result, repaired: [summary, ...made.warnings.map((warning) => `Warning: ${warning}`)].join("\n") };
   }
 }
 

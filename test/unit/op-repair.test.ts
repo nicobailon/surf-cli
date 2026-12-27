@@ -107,6 +107,16 @@ describe("self-repair", () => {
     expect(JSON.parse(fs.readFileSync(`${file}.bak`, "utf8"))).toEqual(listBooks);
   });
 
+  it("warns when a repair passes the old expect with a menu", async () => {
+    const body = newPage.replaceAll("section>", "nav>");
+    const { repair } = setup(listBooks, { status: 200, body });
+    const result = await repair();
+    expect(result.value).toHaveLength(3);
+    expect(result.repaired).toMatch(
+      /^repaired .*\nWarning: the best list hook found is one of the site's menus /,
+    );
+  });
+
   it("changes nothing on a 503, and names the rerun command when it can't rebuild", async () => {
     const down = setup(listBooks, { status: 503, body: "" });
     await expect(down.repair()).rejects.toThrow(/tab: status 503/);
@@ -281,6 +291,34 @@ describe("surf hook's rebuild line and saves", () => {
     });
     expect(result.status).toBe("dry-run");
     expect(formatHook(result, []).stdout).toMatch(warning);
+  });
+
+  it("does not suggest steps or requests when hook could read only the document", async () => {
+    const body = "<body><h1>Library</h1></body>";
+    const { context } = setup(listBooks, { status: 200, body });
+    const entry = {
+      ...writeCapture(1000).entries[0],
+      url: "https://shop.example/",
+      responseBody: body,
+    };
+    const result = await makeOp({
+      capture: {
+        pageUrl: entry.url,
+        pageText: "Library",
+        entries: [entry],
+        documentOnly: { message: "Debugger refused" },
+      },
+      goal: "library",
+      site: "shop",
+      op: "list",
+      dryRun: true,
+      ...context,
+    });
+    expect(result.status).toBe("dry-run");
+    const output = formatHook(result, []).stdout;
+    expect(output).toContain("hook found no list");
+    expect(output).toContain("Chrome refused the debugger");
+    expect(output).not.toMatch(/--do|--match/);
   });
 
   it("says when a replace overwrites an older .bak, in --dry-run too", async () => {
