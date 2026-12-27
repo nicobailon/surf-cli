@@ -29,6 +29,26 @@ describe("failed content-script commands", () => {
     expect(result).toEqual({ error: "Content script not loaded. Try refreshing the page." });
   });
 
+  it.each(["READ_PAGE", "GET_PAGE_TEXT"])(
+    "names the data: page limit for %s without printing its contents",
+    async (type) => {
+      vi.resetModules();
+      const chrome = createChromeMock();
+      (globalThis as any).chrome = chrome;
+      chrome.tabs.get.mockResolvedValue({ id: 5, url: "data:text/html,<h1>private</h1>" });
+      chrome.tabs.sendMessage.mockRejectedValue(new Error(NO_RECEIVER));
+      chrome.scripting.executeScript.mockRejectedValue(new Error("Cannot access page"));
+      const { handleMessage } = await import("../../../src/service-worker/index");
+      const result = await handleMessage({ type, tabId: 5 }, {});
+      expect(result.error).toBe(
+        "Surf can't load its content script on a data: page. Use surf js or surf screenshot instead.",
+      );
+
+      const child = await handleMessage({ type, tabId: 5, frameId: 3 }, {});
+      expect(child.error).toBe("Content script not loaded. Try refreshing the page.");
+    },
+  );
+
   it("reports the real error when the content script answers", async () => {
     const result = await clickWithFailure(new Error("Frame with ID 0 is showing error page"), true);
     expect(result).toEqual({ error: "Frame with ID 0 is showing error page" });
