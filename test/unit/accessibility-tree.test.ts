@@ -756,6 +756,31 @@ describe("accessibility tree", () => {
     expect(response).toEqual({ error: "Visual indicator content script not loaded." });
   });
 
+  it.each(["text", "yaml"])(
+    "shows the popup type without changing the trigger role in %s reads",
+    (format) => {
+      const trigger = element("div", {
+        tabindex: "0",
+        "aria-haspopup": "listbox",
+        "aria-expanded": "false",
+      });
+      const button = element("button", { "aria-haspopup": "dialog" });
+      const disabled = element("button", { "aria-haspopup": "false" });
+      const invalid = element("button", { "aria-haspopup": "menu] [checked" });
+      (document.body as unknown as FakeElement).append(trigger, button, disabled, invalid);
+
+      const { pageContent, error } = sendMessage({
+        type: "GENERATE_ACCESSIBILITY_TREE",
+        options: { format },
+      });
+      expect(error).toBeUndefined();
+      expect(pageContent).toMatch(/generic .*\[collapsed\] \[haspopup=listbox\]/);
+      expect(pageContent).toMatch(/button .*\[haspopup=dialog\]/);
+      expect(pageContent.match(/\[haspopup=/g)).toHaveLength(2);
+      expect(pageContent).not.toContain("[checked]");
+    },
+  );
+
   it("uses nested text for interactive link and button names", () => {
     const link = element("a", { href: "/docs" });
     const linkLabel = element("span");
