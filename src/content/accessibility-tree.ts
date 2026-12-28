@@ -1045,6 +1045,12 @@ function clickPoint(target: Element): { x: number; y: number } | { reason: strin
   return { reason: cover ? `is covered by ${describeElement(cover)}` : "is not visible" };
 }
 
+// aria-haspopup describes the popup, not the role of its trigger.
+function popupHint(element: Element): string {
+  const popup = element.getAttribute("aria-haspopup")?.trim().toLowerCase();
+  return popup && /^(true|menu|listbox|tree|grid|dialog)$/.test(popup) ? ` [haspopup=${popup}]` : "";
+}
+
 function generateAccessibilityTree(
   filter: "all" | "interactive" = "interactive",
   maxDepth = 15,
@@ -1241,6 +1247,7 @@ function generateAccessibilityTree(
 
         const propsStr = formatAriaProps(ariaProps);
         if (propsStr) line += ` ${propsStr}`;
+        line += popupHint(element);
 
         if (hasCursorPointer(element)) {
           line += " [cursor=pointer]";
@@ -1462,6 +1469,7 @@ function generateYamlTree(
       
       const propsStr = formatAriaProps(ariaProps);
       if (propsStr) key += ` ${propsStr}`;
+      key += popupHint(element);
       
       if (hasCursorPointer(element)) {
         key += ' [cursor=pointer]';
