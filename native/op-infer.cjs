@@ -193,8 +193,16 @@ const inMenu = (el) => isMenu(el) || [...ancestors(el)].some(isMenu);
 // it marks nothing that holds what a menu doesn't (HOLDS_MAIN, a tab panel), nor over half of the page's
 // text, unless the page's main part is elsewhere. A <details> is a menu only when named so, since it
 // often folds the page's own content; a wide one only where it holds bare links (rankGroups).
-const wordsOf = (el) => [idOf(el) || "", ...classesOf(el)].flatMap((name) => name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/));
-const namesMenu = (el) => wordsOf(el).some((word) => MENU_NAMES.has(word) || (el.name === "details" && (word === "menu" || word === "dropdown")));
+// "has-sidebar" describes a layout. Keep the words of each name together so a
+// separate class or id (e.g. class="content sidebar") cannot cancel a menu signal.
+const LAYOUT_PREFIXES = new Set(["with", "has", "no", "content"]);
+function namesMenu(el) {
+  return [idOf(el) || "", ...classesOf(el)].some((name) => {
+    const words = name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[-_]+/);
+    return words.some((word, i) => !LAYOUT_PREFIXES.has(words[i - 1]) &&
+      (MENU_NAMES.has(word) || (el.name === "details" && (word === "menu" || word === "dropdown"))));
+  });
+}
 const isMainPart = (el) => el.name === "main" || el.attribs.role === "main";
 const HOLDS_MAIN = new Set(["h1", "aside", "footer"]);
 const MENU_WEIGHT = 0.05;
