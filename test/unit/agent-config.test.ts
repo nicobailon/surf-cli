@@ -339,6 +339,32 @@ describe("surf install --agent", () => {
     expect(files.map((file) => fs.readFileSync(file, "utf8"))).toEqual(before);
   });
 
+  it("registers a stdio server in Rovo CLI's personal config", () => {
+    const home = tempHome();
+    const other = { transport: "http", url: "https://example.com/mcp" };
+    const original = JSON.stringify({ mcpServers: { other } });
+    const file = write(home, ".rovo/mcp.json", original);
+
+    const first = run(home, "--agent", "rovo");
+    expect(first.status).toBe(0);
+    expect(first.stdout).toContain("Rovo CLI: Added surf to ~/.rovo/mcp.json");
+    expect(fs.readFileSync(`${file}.surf-backup`, "utf8")).toBe(original);
+    const after = fs.readFileSync(file, "utf8");
+    expect(JSON.parse(after).mcpServers).toEqual({
+      other,
+      surf: {
+        transport: "stdio",
+        command: process.execPath,
+        args: [path.resolve("native/mcp-server.cjs")],
+      },
+    });
+
+    const second = run(home, "--agent", "rovo");
+    expect(second.status).toBe(0);
+    expect(second.stdout).toContain("Rovo CLI: surf is already set in ~/.rovo/mcp.json; no change");
+    expect(fs.readFileSync(file, "utf8")).toBe(after);
+  });
+
   it("rejects an unknown agent before installing anything", () => {
     const home = tempHome();
     const result = run(home, "--agent", "vim");
@@ -361,7 +387,7 @@ describe("surf install --agent", () => {
   it("lists --agent in its help", () => {
     const result = run(tempHome(), "--help");
     expect(result.stdout).toContain(
-      "--agent <name>  Also add surf's MCP server to an agent's config: claude, codex, cursor",
+      "--agent <name>  Also add surf's MCP server to an agent's config: claude, codex, cursor, rovo",
     );
     expect(result.stdout).toContain("surf install --agent claude");
   });
