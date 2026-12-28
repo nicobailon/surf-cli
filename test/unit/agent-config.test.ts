@@ -237,6 +237,28 @@ describe("configureAgent: Codex (~/.codex/config.toml)", () => {
     );
   });
 
+  it.each([
+    '["mcp_servers".surf]\ncommand = "old"\n',
+    '[mcp_servers.surf]\n"command" = "old"\n',
+    "[mcp_servers.surf]\n'args' = ['old']\n",
+    '[mcp_servers.surf]\ncommand = """old\nnode"""\n',
+    'instructions = """\n[mcp_servers.surf]\ncommand = "example"\n"""\n',
+  ])("leaves an unsafe hand edit intact without creating a backup: %s", (text) => {
+    const home = tempHome();
+    const file = write(home, ".codex/config.toml", text);
+    expect(() => configureAgent("codex", { home, server })).toThrow(/mcp_servers.surf.*by hand/);
+    expect(fs.readFileSync(file, "utf8")).toBe(text);
+    expect(fs.existsSync(`${file}.surf-backup`)).toBe(false);
+  });
+
+  it("keeps unrelated multiline instructions and quoted keys intact", () => {
+    const before = 'instructions = """a\nb"""\n[mcp_servers."surf"]\n"env" = { A = "1" }\n';
+    const next = updateToml(before, server);
+    expect(next).toContain('instructions = """a\nb"""\n[mcp_servers."surf"]\n');
+    expect(next).toContain('"env" = { A = "1" }\n');
+    expect(updateToml(next, server)).toBeNull();
+  });
+
   it("escapes Windows paths as TOML strings", () => {
     const out = updateToml("", {
       command: "C:\\node\\node.exe",
@@ -345,6 +367,19 @@ describe("surf install --agent", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Unknown agent "vim"');
     expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  it("reports an unsafe Codex edit without printing config lines or replacing a backup", () => {
+    const home = tempHome();
+    const text = '[mcp_servers.surf]\n"command" = "private-command"\n';
+    const file = write(home, ".codex/config.toml", text);
+    fs.writeFileSync(`${file}.surf-backup`, "first backup");
+    const result = run(home, "--agent", "codex");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("cannot safely edit mcp_servers.surf");
+    expect(result.stderr).not.toContain("private-command");
+    expect(fs.readFileSync(file, "utf8")).toBe(text);
+    expect(fs.readFileSync(`${file}.surf-backup`, "utf8")).toBe("first backup");
   });
 
   it("says which config it could not update and exits 1", () => {
