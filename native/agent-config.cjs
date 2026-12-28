@@ -11,6 +11,7 @@ const AGENTS = {
   claude: { label: "Claude Code", file: ".claude.json", format: "json", extra: { type: "stdio" } },
   codex: { label: "Codex", file: ".codex/config.toml", format: "toml" },
   cursor: { label: "Cursor", file: ".cursor/mcp.json", format: "json", extra: {} },
+  rovo: { label: "Rovo CLI", file: ".rovo/mcp.json", format: "json", extra: { transport: "stdio" } },
 };
 
 // The same node the native host's wrapper runs (SURF_NODE_PATH, then a stable path such as
@@ -52,7 +53,7 @@ function takeAgentArgs(args) {
   return { agents: values.length ? parseAgentList(values) : [], rest };
 }
 
-// ---- JSON (Claude Code, Cursor) ----
+// ---- JSON (Claude Code, Cursor, Rovo CLI) ----
 
 function jsonIndent(text) {
   if (text.trim() && !text.trim().includes("\n")) return 0;

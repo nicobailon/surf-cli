@@ -2709,7 +2709,7 @@ Options:
                   Persist the local POSIX socket mode (default: 600); 660 requires --socket-group.
   --socket-group <group-or-gid>
                   Persist the local POSIX socket group for mode 660.
-  --agent <name>  Also add surf's MCP server to an agent's config: claude, codex, cursor
+  --agent <name>  Also add surf's MCP server to an agent's config: claude, codex, cursor, rovo
                   Multiple: --agent claude,codex. Backs the file up first.
 
 Examples:
