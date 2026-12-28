@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 type SocketLike = {
   on(event: string, listener: (...args: unknown[]) => void): void;
@@ -17,6 +17,7 @@ const net = require("node:net") as {
 const fs = require("node:fs") as {
   existsSync(filePath: string): boolean;
   mkdtempSync(prefix: string): string;
+  readdirSync(dir: string): string[];
   readFileSync(filePath: string, encoding: string): string;
   rmSync(filePath: string, options: { recursive: boolean; force: boolean }): void;
   writeFileSync(filePath: string, value: string): void;
@@ -163,6 +164,10 @@ describe("client transport framing", () => {
     tempDirs.push(stateDir);
     const credentialPath = path.join(stateDir, "client.json");
     remoteAuth.authorizeClient("client", credentialPath, stateDir);
+    let resolveReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      resolveReceived = resolve;
+    });
     let resolveClosed!: () => void;
     const closed = new Promise<void>((resolve) => {
       resolveClosed = resolve;
@@ -179,6 +184,8 @@ describe("client transport framing", () => {
         onFrame: async (message: Record<string, unknown>) => {
           if (!auth.authenticated) {
             await auth.handle(message);
+          } else if (message.id === "timeout-request") {
+            resolveReceived();
           }
         },
         onError: () => socket.destroy(),
@@ -194,21 +201,32 @@ describe("client transport framing", () => {
       },
       { requestTimeoutMs: 20 },
     );
-    await expect(
-      transport.request({ type: "tool_request", id: "timeout-request" }, 20, {
+    // A busy machine can take longer than 20 ms just to open the download file.
+    // Let the real socket deliver the request before advancing the request timer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const request = transport.request({ type: "tool_request", id: "timeout-request" }, 20, {
         uploads: [],
         pathRefs: [],
         downloads: [
           { transferId: "timeout-download", field: "output", original: destination, destination },
         ],
-      }),
-    ).rejects.toThrow("request timed out");
+      });
+      await Promise.race([received, request]);
+      vi.advanceTimersByTime(20);
+      await expect(request).rejects.toThrow("request timed out");
+    } finally {
+      vi.useRealTimers();
+    }
     await closed;
     expect(fs.existsSync(destination)).toBe(false);
     await expect(transport.request({ type: "tool_request", id: "after-timeout" })).rejects.toThrow(
       /closed/,
     );
     await transport.close();
+    expect(fs.readdirSync(stateDir)).not.toContainEqual(
+      expect.stringMatching(/^\.timeout\.png\.surf-/),
+    );
   });
 
   it("times out stalled remote upload setup and destroys the connection", async () => {
