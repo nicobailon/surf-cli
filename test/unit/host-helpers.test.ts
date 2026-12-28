@@ -798,6 +798,27 @@ describe("truncatePageText", () => {
 });
 
 describe("formatToolContent", () => {
+  it("shows the located ref and how to list matches when a role has no text", () => {
+    const result = { ref: "e34", text: "" };
+    const content = helpers.formatToolContent(result, undefined, "locate.role");
+    expect(content[0].text).toBe("[e34] No text content. Use --all to list all matching refs.");
+    expect(helpers.formatToolContent(result, undefined, "locate.text")[0].text).toBe(
+      "No text content",
+    );
+    expect(helpers.formatToolContent({ text: "" }, undefined, "page.text")[0].text).toBe(
+      "No text content",
+    );
+  });
+
+  it("keeps a role's text and the --all result unchanged", () => {
+    const match = { ref: "e34", text: "Save" };
+    expect(helpers.formatToolContent(match, undefined, "locate.role")[0].text).toBe("Save");
+    const all = { matches: [match, { ref: "e35", text: "" }] };
+    expect(JSON.parse(helpers.formatToolContent(all, undefined, "locate.role")[0].text)).toEqual(
+      all,
+    );
+  });
+
   it("preserves internal semantic compare and scroll-scope responses", () => {
     const compare = { success: true, matches: false, reason: "compared", identity: { ref: "e1" } };
     const scope = { success: true, scopeToken: "opaque", geometry: { scrollTop: 0 } };

@@ -62,9 +62,10 @@ function truncatePageText(text, { maxBytes, maxChars = 50_000, fullPath } = {}) 
  * Format tool result content for MCP response
  * @param {*} result - The result object from the extension
  * @param {Function} log - Logging function (defaults to no-op for testing)
+ * @param {string} [tool] - Command name for hints specific to a tool
  * @returns {Array} Array of content objects with type and text/data
  */
-function formatToolContent(result, log = () => {}) {
+function formatToolContent(result, log = () => {}, tool) {
   const text = (s) => [{ type: "text", text: s }];
   
   if (!result) return text("OK");
@@ -404,6 +405,9 @@ function formatToolContent(result, log = () => {}) {
   }
   
   if (result.text !== undefined) {
+    if (tool === "locate.role" && result.ref && result.text === "" && !result.error) {
+      return text(`[${result.ref}] No text content. Use --all to list all matching refs.`);
+    }
     const textContent = result.text || "No text content";
     let output = "";
     if (result.title) output += `Title: ${result.title}\n`;

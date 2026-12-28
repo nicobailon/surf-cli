@@ -2151,7 +2151,7 @@ function sendToolResponse(socket, id, result, error) {
     if (savedOps) response.savedOps = savedOps;
     if (formattedError) response.error = formattedError;
     else {
-      response.result = { content: formatToolContent(output, log) };
+      response.result = { content: formatToolContent(output, log, request?.tool) };
       // A js result's text is its value alone, for every reader (extract, do); its hint goes beside it.
       if (typeof output?.output === "string" && output._hint) response.hint = output._hint;
       if (output?.truncated) response.truncated = output.truncated;
