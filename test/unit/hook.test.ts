@@ -713,6 +713,36 @@ describe("op-infer", () => {
     expect(Date.now() - started).toBeLessThan(3000);
   });
 
+  it.each([
+    'class="container has-sidebar"',
+    'class="with_footer"',
+    'id="noNav"',
+    'id="content-sidebar-wrap"',
+  ])("reads posts in a small layout (%s) over an unrelated list of links", (layout) => {
+    const posts = times(
+      10,
+      (n) => `<article><h2><a href="/p/${n}">Post ${n}</a></h2><time>Dec ${n}</time></article>`,
+    );
+    const found = infer(
+      `<body><div ${layout}>${posts}</div><p>${"x".repeat(1150)}</p><ul class="menu">${links(5)}</ul></body>`,
+      shop,
+    );
+    expect(found.count).toBe(10);
+    expect(found.read[9]).toMatchObject({ title: "Post 10", url: "https://shop.example/p/10" });
+    expect(found.doubt).toBeUndefined();
+  });
+
+  it.each(['class="content sidebar"', 'id="no" class="nav"', 'class="has-sidebar site-nav"'])(
+    "keeps a separate menu name in %s",
+    (attributes) => {
+      const found = infer(
+        `<body><div ${attributes}><ul>${links(9)}</ul></div><main>Loading</main></body>`,
+        shop,
+      );
+      expect(found).toMatchObject({ count: 9, doubt: "menu" });
+    },
+  );
+
   it("does not take a layout named after its sidebar for a menu", () => {
     const found = infer(
       `<body><div class="with-sidebar"><nav><ul>${links(200)}</ul></nav><main><ul>${mugs}</ul></main></div></body>`,
