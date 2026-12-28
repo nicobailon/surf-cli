@@ -3125,6 +3125,17 @@ describe("native host protocol integration", () => {
     expect(capped.stdout).toContain("Full tree: ");
   });
 
+  it("prints the ref and --all hint for a role match without text", async () => {
+    const host = await startHostHarness();
+    const cli = runCli(["locate.role", "textbox"], host.socketPath);
+    const request = await host.waitForMessage((msg) => msg.type === "LOCATE_ROLE", "role");
+    host.send({ id: request.id, ref: "e34", text: "" });
+    const result = await cli;
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("[e34]");
+    expect(result.stdout).toContain("--all");
+  });
+
   it("marks truncated page text and saves the full text to a private file", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "surf-text-spill-"));
     tempDirs.push(tmp);
