@@ -130,7 +130,27 @@ function assertNoOtherSurfForm(lines) {
   }
 }
 
+// Keep the line editor for comments and layout. A quoted key can make it write a
+// duplicate, and a header inside a multiline string can make it edit the wrong text.
+// Check the entire proposed document before configureAgent even creates a backup.
 function updateToml(text, { command, args }) {
+  const { parse } = require("smol-toml");
+  const { isDeepStrictEqual } = require("node:util");
+  const next = editToml(text, { command, args });
+  const options = { integersAsBigInt: "asNeeded" };
+  try {
+    const expected = parse(text, options);
+    expected.mcp_servers ??= Object.create(null);
+    expected.mcp_servers.surf ??= Object.create(null);
+    Object.assign(expected.mcp_servers.surf, { command, args });
+    if (isDeepStrictEqual(parse(next ?? text, options), expected)) return next;
+  } catch {
+    // Parser diagnostics can include private lines from the config.
+  }
+  throw new Error("cannot safely edit mcp_servers.surf; check the TOML and set command and args by hand");
+}
+
+function editToml(text, { command, args }) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text === "" ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
   const wanted = {
